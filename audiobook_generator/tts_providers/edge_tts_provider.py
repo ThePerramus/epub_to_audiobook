@@ -9,6 +9,7 @@ from edge_tts import list_voices
 from pydub import AudioSegment
 
 from audiobook_generator.core.audio_packager import M4B_AAC_BITRATE
+from audiobook_generator.utils import ffmpeg_tools  # noqa: F401  (points pydub at ffmpeg)
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.utils.utils import (
@@ -143,7 +144,8 @@ class CommWithPauses:
         temp_chunk.seek(0)
         try:
             logger.debug("Decoding the chunk")
-            decoded_chunk = AudioSegment.from_mp3(temp_chunk)
+            # An explicit decoder skips pydub's ffprobe call for every chunk.
+            decoded_chunk = AudioSegment.from_file(temp_chunk, format="mp3", codec="mp3")
         except (InterruptedError, asyncio.CancelledError):
             raise
         except Exception as e:

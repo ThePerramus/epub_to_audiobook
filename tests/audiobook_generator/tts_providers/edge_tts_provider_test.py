@@ -36,6 +36,24 @@ def get_edge_config():
     return GeneralConfig(args)
 
 
+
+_real_from_file = AudioSegment.from_file.__func__
+
+
+def mp3_decoder(results):
+    """Fake MP3 decoding with the given results; other formats (pydub's from_raw also goes
+    through from_file) use the real implementation."""
+    results = iter(results)
+
+    def from_file(file, format=None, *args, **kwargs):
+        if format != "mp3":
+            return _real_from_file(AudioSegment, file, format, *args, **kwargs)
+        result = next(results)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+    return from_file
+
 class TestEdgeTtsProvider(unittest.TestCase):
 
     def setUp(self):
@@ -210,7 +228,7 @@ class TestEdgeTtsProvider(unittest.TestCase):
 
                 with (
                     patch.object(edge_tts_provider.edge_tts, "Communicate") as communicate,
-                    patch.object(AudioSegment, "from_mp3", side_effect=[decoded] * 2),
+                    patch.object(AudioSegment, "from_file", side_effect=mp3_decoder([decoded] * 2)),
                     patch.object(AudioSegment, "export") as export,
                     patch.object(edge_tts_provider, "MAX_RETRIES", 2),
                     patch.object(edge_tts_provider, "sleep") as sleep,
@@ -231,7 +249,7 @@ class TestEdgeTtsProvider(unittest.TestCase):
 
         with (
             patch.object(edge_tts_provider.edge_tts, "Communicate") as communicate,
-            patch.object(AudioSegment, "from_mp3", side_effect=[OSError("corrupt MP3"), valid_audio]),
+            patch.object(AudioSegment, "from_file", side_effect=mp3_decoder([OSError("corrupt MP3"), valid_audio])),
             patch.object(AudioSegment, "export") as export,
             patch.object(edge_tts_provider, "sleep"),
             patch.object(edge_tts_provider, "set_audio_tags"),

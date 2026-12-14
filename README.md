@@ -276,7 +276,7 @@ options:
                         output folder specified.
   --output_m4b          Package chapter audio into a single M4B with chapter
                         markers, book metadata, and cover art. Requires
-                        ffmpeg and ffprobe. Chapter audio files are deleted
+                        ffmpeg. Chapter audio files are deleted
                         after a successful packaging unless
                         --keep_chapter_files is given.
   --keep_chapter_files  With --output_m4b, keep the per-chapter audio files
@@ -370,7 +370,7 @@ python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_
 
 Executing the above command will generate a directory named `output_folder` and save the MP3 files for each chapter inside it using default TTS provider and voice. Once generated, you can import these audio files into [Audiobookshelf](https://github.com/advplyr/audiobookshelf) or play them with any audio player of your choice.
 
-Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers, an embedded JPEG or PNG cover when available, and audiobook metadata: title, author, genre (`Audiobook`), year and description from the EPUB, and the TTS voice as narrator (stored in the composer tag, which audiobook players such as Audiobookshelf read as narrator). This option requires `ffmpeg` and `ffprobe` on your `PATH`.
+Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers, an embedded JPEG or PNG cover when available, and audiobook metadata: title, author, genre (`Audiobook`), year and description from the EPUB, and the TTS voice as narrator (stored in the composer tag, which audiobook players such as Audiobookshelf read as narrator). This option requires `ffmpeg` (on your `PATH`, or in the folder set in the `ETA_FFMPEG_DIR` environment variable); `ffprobe` is not needed.
 
 By default the per-chapter audio files and the cover image are intermediates: they are deleted once the M4B has been created successfully (if any chapter fails they are kept, so you can resume with `--skip_existing`). With Edge TTS, chapters are then encoded straight to AAC and joined without re-encoding, which saves time and avoids a second lossy encode. Add `--keep_chapter_files` to keep the per-chapter MP3 files as well.
 

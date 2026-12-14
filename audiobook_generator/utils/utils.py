@@ -16,6 +16,7 @@ from pydub import AudioSegment
 from sentencex import segment
 
 from audiobook_generator.core.audio_packager import build_concat_list
+from audiobook_generator.utils.ffmpeg_tools import decode_audio, ffmpeg_path, require_ffprobe
 from audiobook_generator.core.audio_tags import AudioTags
 
 logger = logging.getLogger(__name__)
@@ -273,9 +274,12 @@ def pydub_merge_audio_segments(tmp_files: List[str], output_file: str, output_fo
         combined = AudioSegment.empty()
         for tmp_file in tmp_files:
             logger.debug(f"Loading chunk from temporary file: {tmp_file}")
-            input_format = "wav" if os.path.splitext(tmp_file)[1].lower() == ".wav" else None
             with open(tmp_file, "rb") as source:
-                segment = AudioSegment.from_file(source, format=input_format)
+                if os.path.splitext(tmp_file)[1].lower() == ".wav":
+                    segment = AudioSegment.from_file(source, format="wav")
+                else:
+                    # Decode with FFmpeg directly: pydub would also need ffprobe.
+                    segment = decode_audio(source.read())
             combined += segment
 
         logger.debug(f"Exporting to final output file: {output_file}")
@@ -289,7 +293,7 @@ def pydub_merge_audio_segments(tmp_files: List[str], output_file: str, output_fo
                 # Azure's Ogg chunks contain Opus. Some FFmpeg builds lack libvorbis.
                 codec = ["-c:a", "libopus"] if output_format == "ogg" else []
                 subprocess.run(
-                    ["ffmpeg", "-nostdin", "-v", "error", "-i", str(decoded), *codec, str(merged)],
+                    [ffmpeg_path(), "-nostdin", "-v", "error", "-i", str(decoded), *codec, str(merged)],
                     capture_output=True, text=True, check=True,
                 )
             os.replace(merged, output_file)
@@ -321,7 +325,7 @@ def direct_merge_audio_segments(audio_segments: List[io.BytesIO], output_file: s
 
 def _probe_merge_stream(path: str) -> dict:
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+        [require_ffprobe(), "-v", "error", "-select_streams", "a:0",
          "-read_intervals", "%+#1", "-show_entries",
          "stream=codec_name,sample_rate,channels,channel_layout,extradata_hash:packet_side_data=side_data_type",
          "-show_data_hash", "sha256", "-of", "json", "-i", path],
@@ -352,7 +356,7 @@ def ffmpeg_merge_audio_segments(audio_segments: List[io.BytesIO], output_file: s
             files.append(str(path))
 
         merged = staging / f"merged.{output_format}"
-        command = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
+        command = [ffmpeg_path(), "-nostdin", "-y", "-xerror", "-v", "error"]
         try:
             if output_format == "pcm":
                 # Azure's headerless mono 16-bit PCM can be read as one raw stream.

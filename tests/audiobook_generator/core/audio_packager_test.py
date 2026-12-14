@@ -225,6 +225,43 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
             os.chdir(cwd)
         self.assertAlmostEqual(duration, 300, delta=50)
 
+    def test_round_trip_without_ffprobe_keeps_chapter_marks_exact(self):
+        # MP3 durations from mutagen include encoder padding, so such chapters are decoded
+        # and measured; edit-list-free AAC is measured exactly and joined by stream copy.
+        cases = {
+            "mp3": ["-c:a", "libmp3lame"],
+            "m4a": ["-c:a", "aac", "-b:a", "64k", "-use_editlist", "0"],
+        }
+        for extension, codec in cases.items():
+            with self.subTest(extension=extension):
+                chapters = []
+                for idx, seconds in enumerate((0.7, 1.3, 0.9), 1):
+                    path = self.directory / f"part {idx}.{extension}"
+                    subprocess.run(
+                        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                         f"sine=frequency={300 * idx}:sample_rate=24000:duration={seconds}",
+                         "-ac", "1", *codec, str(path)],
+                        check=True,
+                    )
+                    chapters.append((idx, f"Part {idx}", str(path)))
+                with patch("audiobook_generator.core.audio_packager.ffprobe_path", return_value=None):
+                    package_m4b(chapters, str(self.output), "Book", "Author")
+
+                info = json.loads(subprocess.run(
+                    ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_chapters",
+                     "-show_entries", "stream=duration", "-of", "json", "-i", str(self.output)],
+                    check=True, capture_output=True, text=True,
+                ).stdout)
+                ends = [float(chapter["end_time"]) for chapter in info["chapters"]]
+                expected = []
+                total = 0.0
+                for _, _, path in chapters:
+                    total += probe_audio_duration_ms(path) / 1000  # exact (ffprobe available here)
+                    expected.append(total)
+                for end, want in zip(ends, expected):
+                    self.assertAlmostEqual(end, want, delta=0.002)
+                self.assertAlmostEqual(float(info["streams"][0]["duration"]), ends[-1], delta=0.03)
+
     def test_round_trip_mixed_codecs_sample_rates_and_channels(self):
         chapters = []
         formats = [("mp3", 44100, 1), ("wav", 16000, 1), ("wav", 48000, 2), ("flac", 32000, 2)]

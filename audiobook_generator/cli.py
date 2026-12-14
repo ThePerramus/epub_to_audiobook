@@ -84,7 +84,7 @@ def handle_args():
     parser.add_argument(
         "--output_m4b",
         action="store_true",
-        help="Package chapter audio into a single M4B with chapter markers, book metadata, and cover art. Requires ffmpeg and ffprobe. "
+        help="Package chapter audio into a single M4B with chapter markers, book metadata, and cover art. Requires ffmpeg. "
              "Chapter audio files are deleted after a successful packaging unless --keep_chapter_files is given.",
     )
     parser.add_argument(
@@ -145,7 +145,7 @@ def handle_args():
         "--use_pydub_merge",
         action="store_true",
         help="Use pydub to decode and merge audio segments for OpenAI and Azure TTS. "
-        "Multi-chunk merging uses FFmpeg and ffprobe by default and copies compatible streams.",
+        "Multi-chunk merging uses FFmpeg by default and copies compatible streams (stream checks use ffprobe when available).",
     )
 
     parser.add_argument(

@@ -1,6 +1,5 @@
 """Package chapter audio and book metadata into a single M4B file."""
 
-import json
 import logging
 import os
 import subprocess
@@ -8,6 +7,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 from typing import Mapping, Optional, Sequence
+
+import mutagen
+from mutagen.mp4 import MP4, Atoms, MP4StreamInfoError
+
+from audiobook_generator.utils.ffmpeg_tools import ffmpeg_path, ffprobe_path
 
 
 logger = logging.getLogger(__name__)
@@ -23,23 +27,78 @@ def escape_ffmetadata(value: str) -> str:
 
 
 def probe_audio_duration_ms(file_path: str) -> int:
-    """Read a chapter file's container duration in milliseconds."""
-    duration, *_ = _probe_audio_stream(file_path)
-    return duration
+    """Read an audio file's duration in milliseconds: exactly with mutagen when it can,
+    otherwise with ffprobe if available, otherwise mutagen's estimate (0 if unreadable)."""
+    audio = _read_audio(file_path)
+    length = getattr(getattr(audio, "info", None), "length", 0) or 0
+    if length and _duration_is_exact(audio, str(file_path)):
+        return max(1, int(round(length * 1000)))
+    probe = ffprobe_path()
+    if probe:
+        result = subprocess.run(
+            [probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+             "-i", str(Path(file_path).absolute())],
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+        return max(1, int(round(float(result.stdout.strip()) * 1000)))
+    return max(1, int(round(length * 1000))) if length else 0
+
+
+def _codec_name(audio) -> str:
+    if isinstance(audio, MP4):
+        codec = getattr(audio.info, "codec", "") or ""
+        return "aac" if codec.startswith("mp4a.40") else codec
+    return _MUTAGEN_CODECS.get(type(audio).__name__, type(audio).__name__.lower())
+
+
+_MUTAGEN_CODECS = {"MP3": "mp3", "FLAC": "flac", "WAVE": "pcm", "OggOpus": "opus", "OggVorbis": "vorbis"}
+
+
+def _has_edit_list(path: str) -> bool:
+    try:
+        with open(path, "rb") as fileobj:
+            atoms = Atoms(fileobj)
+            for trak in atoms.path(b"moov")[-1].findall(b"trak"):
+                if any(True for _ in trak.findall(b"edts")):
+                    return True
+    except (KeyError, MP4StreamInfoError, OSError, ValueError, mutagen.MutagenError):
+        return True
+    return False
+
+
+def _duration_is_exact(audio, path: str) -> bool:
+    """mutagen's length is sample-exact for FLAC, WAV and MP4 without an edit list. For MP3
+    (encoder delay and padding) and edited MP4 it is off by tens of milliseconds."""
+    if type(audio).__name__ in ("FLAC", "WAVE"):
+        return True
+    if isinstance(audio, MP4):
+        return _codec_name(audio) == "aac" and not _has_edit_list(path)
+    return False
+
+
+def _read_audio(file_path: str):
+    try:
+        return mutagen.File(str(Path(file_path).absolute()))
+    except (mutagen.MutagenError, OSError, ValueError):
+        return None
 
 
 def _probe_audio_stream(file_path: str) -> tuple[int, str, str, str]:
-    """Read the duration and concat parameters of the first audio stream."""
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a:0",
-         "-show_entries", "format=duration:stream=codec_name,sample_rate,channels",
-         "-of", "json", "-i", str(Path(file_path).absolute())],
-        capture_output=True, text=True, check=True, timeout=60,
-    )
-    info = json.loads(result.stdout)
-    duration = max(1, int(round(float(info["format"]["duration"]) * 1000)))
-    stream = next(iter(info.get("streams", [])), {})
-    return duration, stream.get("codec_name", ""), stream.get("sample_rate", ""), str(stream.get("channels", ""))
+    """Read the duration (ms) and concat parameters (codec, sample rate, channels) with
+    mutagen, so no ffprobe is needed. When the duration is not sample-exact (or the file is
+    unreadable) the parameters are empty, so the packager decodes the file with FFmpeg and
+    measures the decoded copy instead: chapter marks stay exact."""
+    audio = _read_audio(file_path)
+    info = getattr(audio, "info", None)
+    length = getattr(info, "length", 0) or 0
+    if not length:
+        return 0, "", "", ""
+    duration = max(1, int(round(length * 1000)))
+    if not _duration_is_exact(audio, str(file_path)):
+        return duration, "", "", ""
+    rate = getattr(info, "sample_rate", 0) or ""
+    channels = getattr(info, "channels", 0) or ""
+    return duration, _codec_name(audio), str(rate), str(channels)
 
 
 def build_ffmetadata(
@@ -162,7 +221,7 @@ def package_m4b(
     ]
     cover = Path(cover_path).absolute() if cover_path else None
     has_cover = cover is not None and cover.suffix.lower() in {".jpg", ".jpeg", ".png"} and cover.is_file()
-    ffmpeg = ["ffmpeg", "-nostdin", "-y", "-xerror", "-v", "error"]
+    ffmpeg = [ffmpeg_path(), "-nostdin", "-y", "-xerror", "-v", "error"]
 
     with TemporaryDirectory(dir=Path(output_path).parent) as staging_dir:
         staging_path = Path(staging_dir).absolute()
