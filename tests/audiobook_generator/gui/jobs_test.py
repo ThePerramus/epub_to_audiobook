@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -84,6 +85,20 @@ class TestHelpers(unittest.TestCase):
 
 
 class TestWorkFolder(unittest.TestCase):
+    def test_check_writable_creates_folder_and_leaves_nothing(self):
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / "nueva" / "carpeta"
+            jobs.check_writable(target)
+            self.assertTrue(target.is_dir())
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_check_writable_reports_blocked_folders(self):
+        with TemporaryDirectory() as directory:
+            blocked = FileNotFoundError(2, "El sistema no puede encontrar el archivo especificado")
+            with patch.object(jobs.tempfile, "mkdtemp", side_effect=blocked):
+                with self.assertRaises(OSError):
+                    jobs.check_writable(Path(directory))
+
     def test_resume_only_with_same_settings(self):
         with TemporaryDirectory() as directory:
             folder = Path(directory) / ".partes"

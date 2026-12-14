@@ -2,7 +2,10 @@
 
 import hashlib
 import json
+import logging
 import os
+import shutil
+import tempfile
 import queue
 import re
 import threading
@@ -14,6 +17,8 @@ from typing import Optional
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.conversion_service import ConversionResult, ConversionService
 from audiobook_generator.utils.filename_sanitizer import audiobook_filename_base, make_safe_filename
+
+logger = logging.getLogger(__name__)
 
 # Typical Edge TTS speaking speed at rate +0 % (Spanish and English voices), for estimates.
 SPEECH_CHARS_PER_SECOND = 15.0
@@ -176,6 +181,20 @@ def synthesize_preview(text: str, voice: VoiceSettings, mp3_path: str) -> None:
     ).save_sync(mp3_path)
 
 
+def check_writable(folder: Path) -> None:
+    """Create the output folder and check that this program may write folders and files in it.
+
+    Raises OSError otherwise. On Windows, "Controlled folder access" (ransomware protection)
+    blocks unknown programs in Documents, Music, Desktop... and the error it gives is a
+    misleading "file not found", so the check is done up front, before any work."""
+    folder.mkdir(parents=True, exist_ok=True)
+    probe = Path(tempfile.mkdtemp(prefix=".eta-check-", dir=folder))
+    try:
+        (probe / "check").write_bytes(b"ok")
+    finally:
+        shutil.rmtree(probe, ignore_errors=True)
+
+
 def _hide(path: Path) -> None:
     if os.name == "nt":
         import ctypes
@@ -260,4 +279,5 @@ class ConversionJob(threading.Thread):
             )
             self.messages.put(("done", (result, finish_job(self.request, result, folder))))
         except Exception as error:  # reported to the user by the GUI
+            logger.exception("Conversion failed")
             self.messages.put(("error", error))

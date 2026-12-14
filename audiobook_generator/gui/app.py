@@ -27,6 +27,7 @@ from audiobook_generator.gui.jobs import (
     JobRequest,
     TextSettings,
     build_config,
+    check_writable,
     estimate_seconds,
     final_path,
     format_duration,
@@ -678,9 +679,10 @@ class App:
             if not messagebox.askyesno(APP_TITLE, question):
                 return
         try:
-            Path(output_dir).mkdir(parents=True, exist_ok=True)
+            check_writable(Path(output_dir))
         except OSError as error:
-            messagebox.showerror(APP_TITLE, f"No se pudo crear la carpeta:\n{error}")
+            logger.warning("Cannot write to %s: %s", output_dir, error)
+            messagebox.showerror(APP_TITLE, folder_error_message(output_dir, error))
             return
 
         selected = sorted(self.checked)
@@ -871,6 +873,20 @@ class App:
         self.stop_preview()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
         self.root.destroy()
+
+
+def folder_error_message(folder: str, error: OSError) -> str:
+    message = f"No se puede guardar en «{folder}»:\n{error.strerror or error}"
+    if os.name == "nt":
+        program = sys.executable if getattr(sys, "frozen", False) else "este programa"
+        message += (
+            "\n\nSi la carpeta está dentro de Documentos, Música, Imágenes, Videos o Escritorio, "
+            "probablemente la esté bloqueando el «Acceso controlado a carpetas» de Windows "
+            "(protección contra ransomware). Podés elegir otra carpeta, o permitir la aplicación en "
+            "Seguridad de Windows → Protección antivirus y contra amenazas → Protección contra "
+            "ransomware → Permitir una aplicación a través del acceso controlado a carpetas:\n"
+            f"{program}")
+    return message
 
 
 def _key_for(options: dict, label: str, default: str) -> str:
