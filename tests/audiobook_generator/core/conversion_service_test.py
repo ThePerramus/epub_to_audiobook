@@ -271,7 +271,7 @@ class TestConversionService(unittest.TestCase):
         cancel = threading.Event()
         self.output.mkdir()
         self.chapter_path(2).write_bytes(b"existing audio")
-        expected_path = str(self.output / "The_Book.m4b")
+        expected_path = str(self.output / "The Author - The Book.m4b")
         package.return_value = expected_path
 
         result = self.service.convert(self.config, chapter_indices=[2, 1], cancel_event=cancel)
@@ -309,7 +309,7 @@ class TestConversionService(unittest.TestCase):
         self.config.keep_chapter_files = True
         self.config.tts = "edge"
         self.config.voice_name = "es-AR-ElenaNeural"
-        package.return_value = str(self.output / "The_Book.m4b")
+        package.return_value = str(self.output / "The Author - The Book.m4b")
 
         result = self.service.convert(self.config, chapter_indices=[1])
 

@@ -16,7 +16,7 @@ def _detect_name_max(path):
     return 255
 
 
-def _sanitize_base_name(name):
+def _sanitize_base_name(name, keep_spaces=False):
     """Normalize and sanitize text for use in filename (no extension)."""
     if not name:
         return ""
@@ -37,7 +37,8 @@ def _sanitize_base_name(name):
     sanitized = "".join(sanitized_chars)
 
     sanitized = " ".join(sanitized.split())
-    sanitized = sanitized.replace(" ", "_")
+    if not keep_spaces:
+        sanitized = sanitized.replace(" ", "_")
     sanitized = sanitized.strip(" .")
 
     return sanitized or "untitled"
@@ -49,8 +50,17 @@ def chapter_filename_base(title):
     return re.sub(r"\s+", "_", stripped.strip())
 
 
+def audiobook_filename_base(title, author):
+    """Base name 'Author - Title' for the packaged audiobook, or just the title without a known author."""
+    title = (title or "").strip()
+    author = (author or "").strip()
+    if author and author.lower() != "unknown":
+        return f"{author} - {title}" if title else author
+    return title
+
+
 def make_safe_filename(
-    title, idx, output_dir, ext, reserve=16, collision_check=True
+    title, idx, output_dir, ext, reserve=16, collision_check=True, keep_spaces=False
 ):
     """
     Build filesystem-safe filename for given title and chapter index.
@@ -72,7 +82,7 @@ def make_safe_filename(
     if idx is not None:
         prefix = f"{idx:04d}_"
 
-    base = _sanitize_base_name(title)
+    base = _sanitize_base_name(title, keep_spaces=keep_spaces)
 
     # Use real or typical filename length limit
     effective_name_max = max(64, min(name_max, 255))

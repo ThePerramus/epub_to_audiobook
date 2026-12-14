@@ -18,7 +18,11 @@ from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, get_tts_provider
-from audiobook_generator.utils.filename_sanitizer import chapter_filename_base, make_safe_filename
+from audiobook_generator.utils.filename_sanitizer import (
+    audiobook_filename_base,
+    chapter_filename_base,
+    make_safe_filename,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -403,11 +407,12 @@ class ConversionService:
                 logger.warning("M4B packaging skipped because one or more chapters failed.")
             elif result.output_files:
                 m4b_filename = make_safe_filename(
-                    title=result.book_title,
+                    title=audiobook_filename_base(result.book_title, result.book_author),
                     idx=None,
                     output_dir=config.output_folder,
                     ext=".m4b",
                     collision_check=False,
+                    keep_spaces=True,
                 )
                 try:
                     m4b_path = package_m4b(
