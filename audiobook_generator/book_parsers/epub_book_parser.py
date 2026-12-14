@@ -94,6 +94,47 @@ def _get_zh_converter(mode: str):
     return OpenCC(mode)
 
 
+# In "auto" chapter mode, fall back to one chapter per file when the TOC would make
+# the longest chapter more than this many times longer than splitting by file.
+TOC_MAX_LENGTH_RATIO = 3
+
+# TOC entry markers: private-use characters that no text cleanup step touches.
+_TOC_MARKER_BASE = 0xF0000
+_TOC_MARKER = re.compile("([\U000F0000-\U000FFFFD])")
+
+
+def _toc_marker(idx: int) -> str:
+    return "" + chr(_TOC_MARKER_BASE + idx) + ""
+
+
+def _longest_increasing(values) -> set:
+    """Positions of a longest strictly increasing subsequence (O(n log n))."""
+    from bisect import bisect_left
+    values = list(values)
+    tail_values, tail_positions, previous = [], [], [-1] * len(values)
+    for position, value in enumerate(values):
+        slot = bisect_left(tail_values, value)
+        if slot:
+            previous[position] = tail_positions[slot - 1]
+        if slot == len(tail_values):
+            tail_values.append(value)
+            tail_positions.append(position)
+        else:
+            tail_values[slot] = value
+            tail_positions[slot] = position
+    keep, position = set(), tail_positions[-1] if tail_positions else -1
+    while position != -1:
+        keep.add(position)
+        position = previous[position]
+    return keep
+
+
+def _strip_breaks(text: str, break_string: str) -> str:
+    """Trim whitespace and paragraph break strings from both ends of a chapter."""
+    token = re.escape(break_string.strip()) if break_string.strip() else r"(?!)"
+    return re.sub(rf"^(?:\s|{token})+|(?:\s|{token})+$", "", text)
+
+
 class EpubBookParser(BaseBookParser):
     def __init__(self, config: GeneralConfig):
         super().__init__(config)
@@ -120,6 +161,30 @@ class EpubBookParser(BaseBookParser):
         if self.book.get_metadata('DC', 'creator'):
             return self.book.get_metadata("DC", "creator")[0][0]
         return "Unknown"
+
+    def get_book_year(self) -> Optional[str]:
+        # dc:date may be "2015", "2015-03-01" or a full timestamp; keep the first 4-digit year.
+        for value, _ in self.book.get_metadata("DC", "date") or []:
+            match = re.search(r"\b(\d{4})\b", value or "")
+            if match:
+                return match.group(1)
+        return None
+
+    def get_book_description(self) -> Optional[str]:
+        metadata = self.book.get_metadata("DC", "description")
+        if not metadata or not metadata[0][0]:
+            return None
+        # Descriptions are often HTML; keep paragraph breaks, drop inline markup.
+        # Raw newlines are plain HTML whitespace; only <br> and block ends break lines.
+        separator = "\x00"
+        soup = BeautifulSoup(metadata[0][0], "html.parser")
+        for br in soup.find_all("br"):
+            br.replace_with(separator)
+        for block in soup.find_all(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]):
+            block.append(separator)
+        lines = (" ".join(part.split()) for part in soup.get_text().split(separator))
+        description = "\n".join(line for line in lines if line)
+        return description or None
 
     def get_book_cover(self) -> Optional[CoverImage]:
         """Return a CoverImage, or None if no cover is found."""
@@ -157,55 +222,58 @@ class EpubBookParser(BaseBookParser):
         return None
 
     def get_chapters(self, break_string) -> List[Tuple[str, str]]:
-        chapters = []
-        search_and_replaces = self.get_search_and_replaces()
-        converter = _get_zh_converter(self.config.zh_convert)
-        documents = self._spine_documents()
+        """Split the book into (title, text) chapters.
+
+        chapter_mode "spine" makes one chapter per spine document (titles from title_mode);
+        "toc" splits at the table of contents entries, including anchors inside a document,
+        and uses the TOC titles; "auto" (default) uses the TOC when it looks reliable.
+        """
+        mode = getattr(self.config, "chapter_mode", None) or "auto"
+        if mode not in ("auto", "toc", "spine"):
+            raise ValueError(f"Invalid chapter mode: {mode}")
+        if mode == "spine":
+            return self._get_spine_chapters(break_string)
+
+        toc_chapters = self._get_toc_chapters(break_string)
+        if toc_chapters is None:
+            if mode == "toc":
+                logger.warning("The EPUB has no usable table of contents; splitting chapters by file instead.")
+            return self._get_spine_chapters(break_string)
+        if mode == "toc":
+            return toc_chapters
+
+        spine_chapters = self._get_spine_chapters(break_string)
+        if self._toc_is_reliable(toc_chapters, spine_chapters):
+            logger.info("Using the table of contents to split chapters (%d chapters).", len(toc_chapters))
+            return toc_chapters
+        logger.info("The table of contents looks incomplete; splitting chapters by file instead.")
+        return spine_chapters
+
+    @staticmethod
+    def _toc_is_reliable(toc_chapters, spine_chapters) -> bool:
+        """A TOC that lists only a few entries (e.g. only the credits, or only the parts)
+        produces chapters far longer than splitting by file; prefer files then."""
+        toc_sizes = [len(text) for _, text in toc_chapters if text.strip()]
+        spine_sizes = [len(text) for _, text in spine_chapters if text.strip()]
+        if len(toc_sizes) < 2:
+            return False
+        return max(toc_sizes) <= TOC_MAX_LENGTH_RATIO * max(spine_sizes, default=0)
+
+    def _prepare_documents(self, documents):
         inline_notes = {}
         if self.config.footnote_mode in ("remove", "inline"):
             documents = list(documents)
             inline_notes = self._process_footnotes(documents)
+        return documents, inline_notes
+
+    def _get_spine_chapters(self, break_string) -> List[Tuple[str, str]]:
+        chapters = []
+        search_and_replaces = self.get_search_and_replaces()
+        converter = _get_zh_converter(self.config.zh_convert)
+        documents, inline_notes = self._prepare_documents(self._spine_documents())
 
         for _, soup in documents:
-            self._separate_glued_blocks(soup)
-            notes = inline_notes.get(id(soup), ())
-            protect_notes = bool(notes) and (self.config.remove_endnotes or self.config.remove_reference_numbers)
-            if protect_notes:
-                # Apply legacy number cleanup only to the prose between the inserted notes.
-                parts = []
-                for is_note, strings in groupby(soup.strings, key=lambda node: id(node) in notes):
-                    text = "".join(strings)
-                    if self.config.remove_urls:
-                        text = _remove_urls(text)
-                    parts.append(text if is_note else self._remove_reference_markers(text))
-                raw = "".join(parts)
-            else:
-                raw = soup.get_text(strip=False)
-                if self.config.remove_urls:
-                    raw = _remove_urls(raw)
-            logger.debug(f"Raw text: <{raw[:]}>")
-
-            # Replace excessive whitespaces and newline characters based on the mode
-            if self.config.newline_mode == "single":
-                cleaned_text = re.sub(r"[\n]+", break_string, raw.strip())
-            elif self.config.newline_mode == "double":
-                cleaned_text = re.sub(r"[\n]{2,}", break_string, raw.strip())
-            elif self.config.newline_mode == "none":
-                cleaned_text = re.sub(r"[\n]+", " ", raw.strip())
-            else:
-                raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
-
-            logger.debug(f"Cleaned text step 1: <{cleaned_text[:]}>")
-            cleaned_text = re.sub(r"\s+", " ", cleaned_text)
-            logger.debug(f"Cleaned text step 2: <{cleaned_text[:100]}>")
-
-            if not protect_notes:
-                cleaned_text = self._remove_reference_markers(cleaned_text)
-
-            # Does user defined search and replaces
-            for search_and_replace in search_and_replaces:
-                cleaned_text = re.sub(search_and_replace['search'], search_and_replace['replace'], cleaned_text)
-            logger.debug(f"Cleaned text step 5: <{cleaned_text[:100]}>")
+            cleaned_text = self._document_text(soup, inline_notes, break_string, search_and_replaces)
 
             # Get proper chapter title
             if self.config.title_mode == "auto":
@@ -240,6 +308,229 @@ class EpubBookParser(BaseBookParser):
             chapters.append((title, cleaned_text))
             soup.decompose()
         return chapters
+
+    def _document_text(self, soup, inline_notes, break_string, search_and_replaces) -> str:
+        """Clean one spine document's text (footnotes, newlines, references, user replaces)."""
+        self._separate_glued_blocks(soup)
+        notes = inline_notes.get(id(soup), ())
+        protect_notes = bool(notes) and (self.config.remove_endnotes or self.config.remove_reference_numbers)
+        if protect_notes:
+            # Apply legacy number cleanup only to the prose between the inserted notes.
+            parts = []
+            for is_note, strings in groupby(soup.strings, key=lambda node: id(node) in notes):
+                text = "".join(strings)
+                if self.config.remove_urls:
+                    text = _remove_urls(text)
+                parts.append(text if is_note else self._remove_reference_markers(text))
+            raw = "".join(parts)
+        else:
+            raw = soup.get_text(strip=False)
+            if self.config.remove_urls:
+                raw = _remove_urls(raw)
+        logger.debug(f"Raw text: <{raw[:]}>")
+
+        # Replace excessive whitespaces and newline characters based on the mode
+        if self.config.newline_mode == "single":
+            cleaned_text = re.sub(r"[\n]+", break_string, raw.strip())
+        elif self.config.newline_mode == "double":
+            cleaned_text = re.sub(r"[\n]{2,}", break_string, raw.strip())
+        elif self.config.newline_mode == "none":
+            cleaned_text = re.sub(r"[\n]+", " ", raw.strip())
+        else:
+            raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
+
+        logger.debug(f"Cleaned text step 1: <{cleaned_text[:]}>")
+        cleaned_text = re.sub(r"\s+", " ", cleaned_text)
+        logger.debug(f"Cleaned text step 2: <{cleaned_text[:100]}>")
+
+        if not protect_notes:
+            cleaned_text = self._remove_reference_markers(cleaned_text)
+
+        # Does user defined search and replaces
+        for search_and_replace in search_and_replaces:
+            cleaned_text = re.sub(search_and_replace['search'], search_and_replace['replace'], cleaned_text)
+        logger.debug(f"Cleaned text step 5: <{cleaned_text[:100]}>")
+        return cleaned_text
+
+    def _toc_entries(self) -> List[Tuple[str, str, str]]:
+        """Flatten the TOC (all levels, reading order) into (title, path, fragment)."""
+        ncx = next((item for item in self.book.get_items()
+                    if item.media_type == "application/x-dtbncx+xml"), None)
+        ncx_dir = posixpath.dirname(ncx.get_name()) if ncx is not None else ""
+
+        def walk(nodes):
+            for node in nodes:
+                if isinstance(node, (tuple, list)):
+                    section, children = node[0], node[1] if len(node) > 1 else []
+                    yield section
+                    yield from walk(children)
+                else:
+                    yield node
+
+        entries = []
+        for node in walk(self.book.toc or []):
+            href = getattr(node, "href", None) or ""
+            if not href:
+                continue
+            path, _, fragment = href.partition("#")
+            path = unquote(path)
+            candidates = [posixpath.normpath(path)] if path else []
+            if path and ncx_dir:
+                # NCX links are relative to the NCX file; nav links are already resolved.
+                candidates.append(posixpath.normpath(posixpath.join(ncx_dir, path)))
+            title = " ".join((getattr(node, "title", None) or "").split())
+            entries.append((title, candidates, unquote(fragment)))
+        return entries
+
+    def _get_toc_chapters(self, break_string) -> Optional[List[Tuple[str, str]]]:
+        """Split at TOC entries, or return None when the TOC cannot be used."""
+        entries = self._toc_entries()
+        if len(entries) < 2:
+            return None
+
+        documents = list(self._spine_documents())
+        by_path = dict(documents)
+        by_basename = defaultdict(list)
+        for path in by_path:
+            by_basename[posixpath.basename(path)].append(path)
+
+        def resolve(candidates):
+            for candidate in candidates:
+                if candidate in by_path:
+                    return candidate
+            for candidate in candidates:
+                matches = by_basename.get(posixpath.basename(candidate), [])
+                if len(matches) == 1:
+                    return matches[0]
+            return None
+
+        # Insert a marker where each TOC entry starts, before any other processing,
+        # so anchors are found in the untouched document.
+        titles = {}
+        start_offsets = defaultdict(int)
+        for idx, (title, candidates, fragment) in enumerate(entries):
+            path = resolve(candidates)
+            if path is None:
+                continue
+            soup = by_path[path]
+            marker = NavigableString(f"\n\n{_toc_marker(idx)}\n\n")
+            target = None
+            if fragment:
+                target = soup.find(attrs={"id": fragment}) or soup.find(attrs={"name": fragment})
+            if target is not None:
+                target.insert_before(marker)
+            else:
+                container = soup.find("body") or soup
+                container.insert(start_offsets[path], marker)
+                start_offsets[path] += 1
+            titles[idx] = title
+        if len(titles) < 2:
+            return None
+
+        search_and_replaces = self.get_search_and_replaces()
+        converter = _get_zh_converter(self.config.zh_convert)
+        documents, inline_notes = self._prepare_documents(documents)
+        texts = []
+        for _, soup in documents:
+            if not self._is_toc_page(soup):
+                texts.append(self._document_text(soup, inline_notes, break_string, search_and_replaces))
+            soup.decompose()
+        full_text = break_string.join(text for text in texts if text)
+
+        parts = _TOC_MARKER.split(full_text)
+        # parts = [text before the first entry, idx, text, idx, text, ...]
+        sections = [(ord(marker_char) - _TOC_MARKER_BASE, text)
+                    for marker_char, text in zip(parts[1::2], parts[2::2])]
+        # Entries out of reading order (e.g. a "Back to contents" link) are not chapter
+        # starts: keep the longest run of entries in TOC order, merge the rest backwards.
+        keep = _longest_increasing(idx for idx, _ in sections)
+        leading = parts[0]
+        merged = []
+        for position, (idx, text) in enumerate(sections):
+            if position in keep:
+                merged.append([idx, text])
+            elif merged:
+                merged[-1][1] += break_string + text
+            else:
+                leading += break_string + text
+        leading = _strip_breaks(leading, break_string)
+        chapters = []
+        for idx, text in merged:
+            text = _strip_breaks(text, break_string)
+            if not chapters and leading:
+                # Front matter before the first TOC entry belongs to the first chapter.
+                text = break_string.join(part for part in (leading, text) if part)
+            title = titles.get(idx) or text[:60]
+            if converter is not None:
+                text = converter.convert(text)
+                title = converter.convert(title)
+            chapters.append((self._sanitize_title(title, break_string), text))
+        chapters = self._drop_contents_chapters(chapters, break_string)
+        chapters = self._merge_heading_only_chapters(chapters, break_string)
+        return chapters if len(chapters) >= 2 else None
+
+    @staticmethod
+    def _drop_contents_chapters(chapters, break_string):
+        """Drop chapters that are an in-book table of contents: text made mostly of the
+        other chapters' titles (e.g. a "Contents" section inside the title page file)."""
+        def normalize(value):
+            # Compare words only: listings often punctuate titles differently ("I—Start" vs "I. Start").
+            if break_string.strip():
+                value = value.replace(break_string.strip(), " ")
+            return " ".join(re.sub(r"[\W_]+", " ", value.lower()).split())
+
+        titles = {normalize(title) for title, _ in chapters}
+        titles = sorted((title for title in titles if len(title) > 3), key=len, reverse=True)
+        kept = []
+        for title, text in chapters:
+            own = normalize(title)
+            body = remaining = f" {normalize(text)} "
+            found = 0
+            for other in titles:
+                if other != own and f" {other} " in remaining:
+                    found += 1
+                    remaining = remaining.replace(f" {other} ", " ")
+            # A contents listing is almost nothing but other chapters' titles.
+            if found >= 3 and len(remaining.strip()) <= 0.4 * len(body.strip()):
+                logger.info("Skipping table of contents section: %s", title)
+                continue
+            kept.append((title, text))
+        return kept
+
+    @staticmethod
+    def _merge_heading_only_chapters(chapters, break_string):
+        """Fold a chapter that only holds its heading (e.g. a "Part One" page) into the
+        next chapter, e.g. "Part One" + "The Arrival" -> "Part One. The Arrival"."""
+        merged = []
+        pending = None
+        for title, text in chapters:
+            if pending is not None:
+                pending_title, pending_text = pending
+                title = f"{pending_title}{'' if pending_title[-1:] in '.:;!?' else '.'} {title}".strip() \
+                    if title and pending_title else (title or pending_title)
+                text = break_string.join(part for part in (pending_text, text) if part)
+                pending = None
+            if len(text) <= len(title) + 20 and len(text) < 80:
+                pending = (title, text)
+                continue
+            merged.append((title, text))
+        if pending is not None:
+            merged.append(pending)
+        return merged
+
+    @staticmethod
+    def _is_toc_page(soup) -> bool:
+        """True for an in-book table of contents page: text made almost entirely of
+        links to other parts of the book (it should not be read aloud)."""
+        text_len = len("".join(soup.get_text().split()))
+        if text_len == 0:
+            return False
+        links = [a for a in soup.find_all("a", href=True)
+                 if not re.match(r"^[a-z][a-z0-9+.-]*:", a["href"], flags=re.IGNORECASE)]
+        if len(links) < 3:
+            return False
+        link_len = sum(len("".join(a.get_text().split())) for a in links)
+        return link_len >= 0.7 * text_len
 
     def _spine_documents(self):
         # The manifest order can differ from the reading order.
@@ -469,9 +760,8 @@ class EpubBookParser(BaseBookParser):
 
     @staticmethod
     def _sanitize_title(title, break_string) -> str:
-        # replace MAGIC_BREAK_STRING with a blank space
-        # strip incase leading bank is missing
+        # Keep the title human-readable (it is used for audio tags and M4B chapter names);
+        # only replace MAGIC_BREAK_STRING and collapse whitespace. Filenames are made safe
+        # separately by chapter_filename_base / make_safe_filename.
         title = title.replace(break_string, " ")
-        sanitized_title = re.sub(r"[^\w\s]", "", title, flags=re.UNICODE)
-        sanitized_title = re.sub(r"\s+", "_", sanitized_title.strip())
-        return sanitized_title
+        return " ".join(title.split())

@@ -189,8 +189,10 @@ usage: main.py [-h] [--tts {azure,openai,edge,piper}]
                [--no_prompt] [--skip_existing] [--language LANGUAGE]
                [--newline_mode {single,double,none}]
                [--title_mode {auto,tag_text,first_few}]
+               [--chapter_mode {auto,toc,spine}]
                [--chapter_start CHAPTER_START] [--chapter_end CHAPTER_END]
-               [--output_text] [--output_m4b] [--remove_endnotes]
+               [--output_text] [--output_m4b] [--keep_chapter_files]
+               [--remove_endnotes]
                [--remove_reference_numbers]
                [--remove_urls] [--footnote_mode {keep,remove,inline}]
                [--zh_convert {none,t2s,s2t}]
@@ -256,7 +258,14 @@ options:
                         Choose the parse mode for chapter title, 'tag_text'
                         search 'title','h1','h2','h3' tag for title,
                         'first_few' set first 60 characters as title, 'auto'
-                        auto apply the best mode for current chapter.
+                        auto apply the best mode for current chapter. Only
+                        used when chapters are split by file.
+  --chapter_mode {auto,toc,spine}
+                        How to split chapters: 'toc' uses the book's table of
+                        contents (titles and split points, including several
+                        chapters in one file); 'spine' makes one chapter per
+                        file in reading order; 'auto' (default) uses the table
+                        of contents when it looks complete, otherwise 'spine'.
   --chapter_start CHAPTER_START
                         Chapter start index (default: 1, starting from 1)
   --chapter_end CHAPTER_END
@@ -267,7 +276,12 @@ options:
                         output folder specified.
   --output_m4b          Package chapter audio into a single M4B with chapter
                         markers, book metadata, and cover art. Requires
-                        ffmpeg and ffprobe.
+                        ffmpeg and ffprobe. Chapter audio files are deleted
+                        after a successful packaging unless
+                        --keep_chapter_files is given.
+  --keep_chapter_files  With --output_m4b, keep the per-chapter audio files
+                        (and cover image) instead of deleting them after
+                        packaging.
   --remove_endnotes     This will remove endnote numbers from the end or
                         middle of sentences. This is useful for academic
                         books.
@@ -356,7 +370,11 @@ python3 main.py examples/The_Life_and_Adventures_of_Robinson_Crusoe.epub output_
 
 Executing the above command will generate a directory named `output_folder` and save the MP3 files for each chapter inside it using default TTS provider and voice. Once generated, you can import these audio files into [Audiobookshelf](https://github.com/advplyr/audiobookshelf) or play them with any audio player of your choice.
 
-Add `--output_m4b` to also create a single `.m4b` audiobook with chapter markers, book metadata, and an embedded JPEG or PNG cover when available. This option requires `ffmpeg` and `ffprobe` on your `PATH`.
+Add `--output_m4b` to create a single `.m4b` audiobook with chapter markers, an embedded JPEG or PNG cover when available, and audiobook metadata: title, author, genre (`Audiobook`), year and description from the EPUB, and the TTS voice as narrator (stored in the composer tag, which audiobook players such as Audiobookshelf read as narrator). This option requires `ffmpeg` and `ffprobe` on your `PATH`.
+
+By default the per-chapter audio files and the cover image are intermediates: they are deleted once the M4B has been created successfully (if any chapter fails they are kept, so you can resume with `--skip_existing`). With Edge TTS, chapters are then encoded straight to AAC and joined without re-encoding, which saves time and avoids a second lossy encode. Add `--keep_chapter_files` to keep the per-chapter MP3 files as well.
+
+Chapters follow the book's table of contents by default (`--chapter_mode auto`): split points and titles come from the EPUB's navigation (EPUB 3 nav or EPUB 2 NCX), including chapters that start at an anchor inside a file. In-book contents pages are not read aloud, entries that point backwards (such as "Back to contents") are ignored, and a heading-only page (such as "Part One") is folded into the chapter that follows it. When the table of contents looks incomplete (for example it only lists the cover and the credits), the parser falls back to one chapter per file, as with `--chapter_mode spine`.
 
 ## Preview Mode
 

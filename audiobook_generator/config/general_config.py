@@ -6,6 +6,8 @@ class GeneralConfig:
         self.preview = getattr(args, 'preview', None)
         self.output_text = getattr(args, 'output_text', None)
         self.output_m4b = getattr(args, 'output_m4b', False)
+        # With output_m4b, chapter audio files are intermediates deleted after packaging unless kept.
+        self.keep_chapter_files = getattr(args, 'keep_chapter_files', False)
         self.log = getattr(args, 'log', None)
         self.log_file = None
         self.no_prompt = getattr(args, 'no_prompt', None)
@@ -15,6 +17,7 @@ class GeneralConfig:
 
         # Book parser specific arguments
         self.title_mode = getattr(args, 'title_mode', None)
+        self.chapter_mode = getattr(args, 'chapter_mode', 'auto') or 'auto'
         self.newline_mode = getattr(args, 'newline_mode', None)
         self.chapter_start = getattr(args, 'chapter_start', None)
         self.chapter_end = getattr(args, 'chapter_end', None)

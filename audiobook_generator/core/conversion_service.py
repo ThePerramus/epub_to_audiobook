@@ -18,7 +18,7 @@ from audiobook_generator.core.audio_packager import package_m4b
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers.base_tts_provider import BaseTTSProvider, get_tts_provider
-from audiobook_generator.utils.filename_sanitizer import make_safe_filename
+from audiobook_generator.utils.filename_sanitizer import chapter_filename_base, make_safe_filename
 
 
 logger = logging.getLogger(__name__)
@@ -61,6 +61,57 @@ class BookInspection:
     total_chars: int
     estimated_cost: float
     is_free: bool
+    book_year: Optional[str] = None
+    book_description: Optional[str] = None
+
+
+def _narrator_name(config: GeneralConfig) -> Optional[str]:
+    """Describe the synthetic narrator, e.g. 'Elena (Edge TTS)'."""
+    tts = (config.tts or "").lower()
+    labels = {"edge": "Edge TTS", "azure": "Azure TTS", "openai": "OpenAI TTS", "piper": "Piper TTS"}
+    label = labels.get(tts, f"{config.tts} TTS" if config.tts else None)
+    voice = config.voice_name or ""
+    if tts in ("edge", "azure") and voice:
+        # "es-AR-ElenaNeural" -> "Elena", "en-US-AvaMultilingualNeural" -> "Ava"
+        name = voice.split("-", 2)[-1]
+        for suffix in ("MultilingualNeural", "Neural"):
+            if name.endswith(suffix) and len(name) > len(suffix):
+                name = name[: -len(suffix)]
+                break
+        voice = name
+    elif tts == "piper" and config.model_name:
+        # "es_AR-daniela-high" -> "daniela"
+        parts = config.model_name.split("-")
+        voice = parts[1] if len(parts) >= 3 else config.model_name
+    if voice and label:
+        return f"{voice[:1].upper()}{voice[1:]} ({label})"
+    return voice or label
+
+
+def m4b_extra_tags(config: GeneralConfig, inspection: "BookInspection") -> dict[str, str]:
+    """Audiobook tags written to the M4B in addition to title, artist and album."""
+    tags = {
+        "album_artist": inspection.book_author,
+        "genre": "Audiobook",
+        "media_type": "2",  # iTunes 'stik' = Audiobook
+        "date": inspection.book_year,
+        # Narrator: composer (©wrt) is what most audiobook players read for M4B.
+        "composer": _narrator_name(config),
+        "description": inspection.book_description,
+        "synopsis": inspection.book_description,
+        "comment": inspection.book_description,
+    }
+    return {key: value for key, value in tags.items() if value}
+
+
+def _remove_files(paths) -> None:
+    for path in paths:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            logger.warning("Could not delete %s: %s", path, exc)
 
 
 @dataclass
@@ -108,7 +159,7 @@ def _process_chapter(
 ) -> tuple[str, Optional[str]]:
     def chapter_path(ext: str) -> str:
         filename = make_safe_filename(
-            title=tags.title,
+            title=chapter_filename_base(tags.title),
             idx=tags.idx,
             output_dir=config.output_folder,
             ext=ext,
@@ -206,6 +257,8 @@ class ConversionService:
             total_chars=total_chars,
             estimated_cost=provider.estimate_cost(total_chars),
             is_free=provider.is_free(),
+            book_year=parser.get_book_year(),
+            book_description=parser.get_book_description(),
         )
 
     def inspect_book(self, config: GeneralConfig) -> BookInspection:
@@ -364,6 +417,7 @@ class ConversionService:
                         book_author=result.book_author,
                         cover_path=result.cover_path,
                         cancel_event=cancel_event,
+                        extra_tags=m4b_extra_tags(config, inspection),
                     )
                 except KeyboardInterrupt:
                     cancel_event.set()
@@ -377,6 +431,15 @@ class ConversionService:
                 if not result.cancelled and m4b_path is not None:
                     result.m4b_path = m4b_path
                     logger.info("Created M4B audiobook at %s", m4b_path)
+                    if not getattr(config, "keep_chapter_files", False):
+                        # Chapter audio and cover are now embedded in the M4B.
+                        intermediates = [path for _, _, path in result.output_files]
+                        if result.cover_path:
+                            intermediates.append(result.cover_path)
+                        _remove_files(intermediates)
+                        logger.info("Deleted %d intermediate files", len(intermediates))
+                        result.output_files = []
+                        result.cover_path = None
         if result.cancelled:
             result.status = "cancelled"
         elif result.failed_chapters:

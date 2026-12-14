@@ -33,7 +33,8 @@ class TestGetBookParser(unittest.TestCase):
         self.assertIsInstance(parser, EpubBookParser)
         self.assertEqual(parser.get_book_author(), "Daniel Defoe")
         self.assertEqual(parser.get_book_title(), "The Life and Adventures of Robinson Crusoe")
-        self.assertEqual(parser._sanitize_title(parser.get_book_title(), " @BRK#"), "The_Life_and_Adventures_of_Robinson_Crusoe")
+        self.assertEqual(parser._sanitize_title(parser.get_book_title(), " @BRK#"), "The Life and Adventures of Robinson Crusoe")
+        self.assertEqual(parser._sanitize_title("Chapter 1: The @BRK#Start?", " @BRK#"), "Chapter 1: The Start?")
         self.assertEqual(len(parser.get_chapters("   ")), 23)
 
     def test_uppercase_epub_extension(self):
@@ -212,6 +213,72 @@ class TestEpubParserRegressions(unittest.TestCase):
         item.get_content = Mock(return_value=markup)
         self.book.add_item(item)
         self.book.spine.append((chapter_id, "yes"))
+
+    def chapter_titles(self, mode="auto"):
+        self.config.chapter_mode = mode
+        return [(title, text) for title, text in self.parser.get_chapters(" @BRK#") if text.strip()]
+
+    def test_toc_splits_at_anchors_inside_one_file_and_uses_toc_titles(self):
+        self.add_chapter("front", "<body><p>Book Title</p><p>By Someone</p></body>")
+        self.add_chapter("body", (
+            "<body><h2 id='c1'>One</h2><p>First chapter text that is long enough.</p>"
+            "<h2 id='c2'>Two</h2><p>Second chapter text that is long enough.</p></body>"
+        ))
+        self.book.toc = [epub.Link("body.xhtml#c1", "Chapter 1: Arrival", "n1"),
+                         epub.Link("body.xhtml#c2", "Chapter 2: Departure", "n2")]
+        self.assertEqual(self.chapter_titles("toc"), [
+            # Front matter before the first TOC entry joins the first chapter.
+            ("Chapter 1: Arrival", "Book Title By Someone @BRK#One First chapter text that is long enough."),
+            ("Chapter 2: Departure", "Two Second chapter text that is long enough."),
+        ])
+        self.assertEqual([title for title, _ in self.chapter_titles("spine")], ["Book Title By Someone", "One"])
+
+    def test_toc_resolves_ncx_relative_links_and_nested_sections(self):
+        ncx = epub.EpubNcx(file_name="OEBPS/toc.ncx")
+        self.book.add_item(ncx)
+        self.add_chapter("part", "<body><h1>Part One</h1></body>", file_name="OEBPS/Text/part.xhtml")
+        self.add_chapter("c1", "<body><p>" + "Chapter one text. " * 5 + "</p></body>", file_name="OEBPS/Text/c1.xhtml")
+        self.add_chapter("c2", "<body><p>" + "Chapter two text. " * 5 + "</p></body>", file_name="OEBPS/Text/c2.xhtml")
+        self.book.toc = [(epub.Section("Part One", href="Text/part.xhtml"),
+                          [epub.Link("Text/c1.xhtml", "The Beginning", "a"),
+                           epub.Link("Text/c2.xhtml", "The End", "b")])]
+        titles = [title for title, _ in self.chapter_titles("toc")]
+        # The heading-only part page is folded into its first chapter.
+        self.assertEqual(titles, ["Part One. The Beginning", "The End"])
+
+    def test_toc_ignores_back_links_and_contents_pages(self):
+        self.add_chapter("title", "<body><p id='top'>My Book</p></body>")
+        self.add_chapter("contents", (
+            "<body><h1>Contents</h1><p><a href='c1.xhtml'>First Chapter</a></p>"
+            "<p><a href='c2.xhtml'>Second Chapter</a></p><p><a href='c3.xhtml'>Third Chapter</a></p></body>"
+        ))
+        for idx, name in enumerate(("First", "Second", "Third"), 1):
+            self.add_chapter(f"c{idx}", f"<body><h1>{name} Chapter</h1><p>{'Story text. ' * 10}</p></body>")
+        self.book.toc = [epub.Link("c1.xhtml", "First Chapter", "1"), epub.Link("c2.xhtml", "Second Chapter", "2"),
+                         epub.Link("c3.xhtml", "Third Chapter", "3"), epub.Link("title.xhtml#top", "Back to top", "4")]
+        chapters = self.chapter_titles("toc")
+        self.assertEqual([title for title, _ in chapters], ["First Chapter", "Second Chapter", "Third Chapter"])
+        self.assertTrue(chapters[0][1].startswith("My Book @BRK#First Chapter"))
+        self.assertNotIn("Contents", chapters[0][1])
+
+    def test_auto_mode_falls_back_to_files_when_toc_is_incomplete(self):
+        for idx in range(1, 7):
+            self.add_chapter(f"c{idx}", f"<body><h1>Chapter {idx}</h1><p>{'Story text. ' * 50}</p></body>")
+        self.add_chapter("credits", "<body><h1>Credits</h1><p>Some credits.</p></body>")
+        # Only the first page and the credits are listed: the first "chapter" would hold the whole story.
+        self.book.toc = [epub.Link("c1.xhtml", "Cover", "1"), epub.Link("credits.xhtml", "Credits", "2")]
+        self.assertEqual(len(self.chapter_titles("toc")), 2)
+        self.assertEqual([title for title, _ in self.chapter_titles("auto")],
+                         [f"Chapter {idx}" for idx in range(1, 7)] + ["Credits"])
+
+    def test_book_year_and_description_metadata(self):
+        self.assertIsNone(self.parser.get_book_year())
+        self.assertIsNone(self.parser.get_book_description())
+        self.book.add_metadata("DC", "date", "2019-05-21T00:00:00+00:00")
+        self.book.add_metadata("DC", "description",
+                               "<p>A <b>short</b>\n  novel.</p><p>Second<br/>line?</p>")
+        self.assertEqual(self.parser.get_book_year(), "2019")
+        self.assertEqual(self.parser.get_book_description(), "A short novel.\nSecond\nline?")
 
     def test_same_file_footnote_modes_and_spoken_markers(self):
         self.add_chapter("chapter", (
@@ -438,7 +505,7 @@ class TestEpubParserRegressions(unittest.TestCase):
                 with patch.dict("sys.modules", {"opencc": module}):
                     self.assertEqual(
                         self.parser.get_chapters(" "),
-                        [(expected, f"{expected}！ 正文 {expected}。")],
+                        [(f"{expected}！", f"{expected}！ 正文 {expected}。")],
                     )
                 module.OpenCC.assert_called_with(mode)
                 converter.convert.assert_any_call(f"{source}！")

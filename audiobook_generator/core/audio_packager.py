@@ -7,10 +7,13 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 
 logger = logging.getLogger(__name__)
+
+# AAC bitrate for M4B audio (plenty for speech).
+M4B_AAC_BITRATE = "64k"
 
 
 def escape_ffmetadata(value: str) -> str:
@@ -41,10 +44,14 @@ def _probe_audio_stream(file_path: str) -> tuple[int, str, str, str]:
 
 def build_ffmetadata(
     chapter_durations: Sequence[tuple[str, int]], book_title: str, book_author: str,
+    extra_tags: Optional[Mapping[str, str]] = None,
 ) -> str:
     """Format book tags and a chapter timeline in milliseconds."""
     title = escape_ffmetadata(book_title)
     lines = [";FFMETADATA1", f"title={title}", f"artist={escape_ffmetadata(book_author)}", f"album={title}"]
+    for key, value in (extra_tags or {}).items():
+        if value:
+            lines.append(f"{key}={escape_ffmetadata(value)}")
     start = 0
     for chapter_title, duration in chapter_durations:
         end = start + duration
@@ -104,8 +111,13 @@ def package_m4b(
     book_author: str,
     cover_path: Optional[str] = None,
     cancel_event: Optional[Event] = None,
+    extra_tags: Optional[Mapping[str, str]] = None,
 ) -> Optional[str]:
-    """Package chapters in index order and publish atomically, or return None if cancelled."""
+    """Package chapters in index order and publish atomically, or return None if cancelled.
+
+    extra_tags are additional FFmpeg MP4 metadata keys, e.g. genre, date, composer,
+    album_artist, description, synopsis, comment, media_type.
+    """
     def cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
 
@@ -141,6 +153,9 @@ def package_m4b(
 
     title = metadata_value(book_title, "title", "album")
     author = metadata_value(book_author, "artist")
+    extras = {key: metadata_value(value, key) for key, value in (extra_tags or {}).items() if value}
+    # Chapters already encoded as AAC with identical parameters can be joined without re-encoding.
+    copy_audio = homogeneous and next(iter(stream_parameters))[0] == "aac"
     durations = [
         (metadata_value(name, "title", specifier=f":c:{idx}"), ms)
         for idx, (name, ms) in enumerate(durations)
@@ -168,23 +183,36 @@ def package_m4b(
                 chapter_title, _ = durations[idx]
                 durations[idx] = (chapter_title, probe_audio_duration_ms(normalized))
         concat_path.write_text(build_concat_list(files), encoding="utf-8", newline="\n")
-        metadata = build_ffmetadata(durations, title, author)
+        metadata = build_ffmetadata(durations, title, author, extras)
         metadata_path.write_text(metadata, encoding="utf-8", newline="\n")
 
-        command = ffmpeg + ["-f", "concat", "-safe", "0", "-i", str(concat_path),
-                            "-f", "ffmetadata", "-i", str(metadata_path)]
-        if has_cover:
-            image_format = "png_pipe" if cover.suffix.lower() == ".png" else "jpeg_pipe"
-            command.extend(["-f", image_format, "-i", str(cover)])
-        command.extend(["-map", "0:a:0"])
-        if has_cover:
-            command.extend(["-map", "2:v"])
-        command.extend(["-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-b:a", "64k"])
-        if has_cover:
-            command.extend(["-c:v", "copy", "-disposition:v:0", "attached_pic"])
-        command.extend(metadata_options)
-        command.extend(["-movflags", "+faststart", "-f", "mp4", str(staged_m4b)])
-        if not _run_ffmpeg(command, cancel_event) or cancelled():
+        def build_command(copy: bool) -> list[str]:
+            command = ffmpeg + ["-f", "concat", "-safe", "0", "-i", str(concat_path),
+                                "-f", "ffmetadata", "-i", str(metadata_path)]
+            if has_cover:
+                image_format = "png_pipe" if cover.suffix.lower() == ".png" else "jpeg_pipe"
+                command.extend(["-f", image_format, "-i", str(cover)])
+            command.extend(["-map", "0:a:0"])
+            if has_cover:
+                command.extend(["-map", "2:v"])
+            command.extend(["-map_metadata", "1", "-map_chapters", "1"])
+            command.extend(["-c:a", "copy"] if copy else ["-c:a", "aac", "-b:a", M4B_AAC_BITRATE])
+            if has_cover:
+                command.extend(["-c:v", "copy", "-disposition:v:0", "attached_pic"])
+            command.extend(metadata_options)
+            command.extend(["-movflags", "+faststart", "-f", "mp4", str(staged_m4b)])
+            return command
+
+        try:
+            finished = _run_ffmpeg(build_command(copy_audio), cancel_event)
+        except subprocess.CalledProcessError:
+            if not copy_audio:
+                raise
+            # AAC files from other encoders may carry edit lists that the concat demuxer
+            # cannot copy back to back; re-encoding always works.
+            logger.warning("Joining AAC chapters without re-encoding failed; re-encoding instead.")
+            finished = _run_ffmpeg(build_command(False), cancel_event)
+        if not finished or cancelled():
             return None
         os.replace(staged_m4b, output_path)
     return str(output_path)

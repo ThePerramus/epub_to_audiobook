@@ -33,6 +33,8 @@ class TestConversionService(unittest.TestCase):
         self.parser.get_book_title.return_value = "The Book"
         self.parser.get_book_author.return_value = "The Author"
         self.parser.get_book_cover.return_value = self.cover
+        self.parser.get_book_year.return_value = "2019"
+        self.parser.get_book_description.return_value = "A short book."
         self.parser.get_chapters.return_value = [self.chapters[0], ("Empty", " \n "), *self.chapters[1:]]
         self.metadata_provider = self.make_provider()
         self.worker_provider = self.make_provider()
@@ -283,8 +285,38 @@ class TestConversionService(unittest.TestCase):
             book_author="The Author",
             cover_path=str(self.output / "cover.png"),
             cancel_event=cancel,
+            extra_tags={
+                "album_artist": "The Author",
+                "genre": "Audiobook",
+                "media_type": "2",
+                "date": "2019",
+                "description": "A short book.",
+                "synopsis": "A short book.",
+                "comment": "A short book.",
+            },
         )
         self.assertEqual(result.m4b_path, expected_path)
+        # Chapter audio and cover are intermediates once packaged.
+        self.assertFalse(self.chapter_path(1).exists())
+        self.assertFalse(self.chapter_path(2).exists())
+        self.assertFalse((self.output / "cover.png").exists())
+        self.assertEqual(result.output_files, [])
+        self.assertIsNone(result.cover_path)
+
+    @patch("audiobook_generator.core.conversion_service.package_m4b")
+    def test_m4b_keeps_chapter_files_when_requested(self, package):
+        self.config.output_m4b = True
+        self.config.keep_chapter_files = True
+        self.config.tts = "edge"
+        self.config.voice_name = "es-AR-ElenaNeural"
+        package.return_value = str(self.output / "The_Book.m4b")
+
+        result = self.service.convert(self.config, chapter_indices=[1])
+
+        self.assertEqual(package.call_args.kwargs["extra_tags"]["composer"], "Elena (Edge TTS)")
+        self.assertTrue(self.chapter_path(1).exists())
+        self.assertTrue((self.output / "cover.png").exists())
+        self.assertEqual(result.output_files, [(1, "First", str(self.chapter_path(1)))])
 
     @patch("audiobook_generator.core.conversion_service.package_m4b")
     def test_m4b_failure_emits_terminal_event_and_propagates_the_error(self, package):

@@ -27,6 +27,14 @@ class BaseBookParser:  # Base interface for books parsers
     def get_book_author(self) -> str:
         raise NotImplementedError
 
+    def get_book_year(self) -> Optional[str]:
+        """Return the publication year (YYYY), or None if unknown."""
+        return None
+
+    def get_book_description(self) -> Optional[str]:
+        """Return the book description as plain text, or None if unknown."""
+        return None
+
     def get_book_cover(self) -> Optional[CoverImage]:
         """Return a CoverImage, or None if no cover is found."""
         raise NotImplementedError

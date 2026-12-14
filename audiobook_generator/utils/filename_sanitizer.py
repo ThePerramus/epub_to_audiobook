@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 import unicodedata
 
 
@@ -40,6 +41,12 @@ def _sanitize_base_name(name):
     sanitized = sanitized.strip(" .")
 
     return sanitized or "untitled"
+
+
+def chapter_filename_base(title):
+    """Strip punctuation and join words with underscores, as chapter filenames always have."""
+    stripped = re.sub(r"[^\w\s]", "", title or "", flags=re.UNICODE)
+    return re.sub(r"\s+", "_", stripped.strip())
 
 
 def make_safe_filename(

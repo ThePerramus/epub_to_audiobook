@@ -78,14 +78,14 @@ def get_piper_supported_speakers_gui(language, voice, quality):
     return gr.Dropdown(speakers_list, value=speakers_list[0] if speakers_list else None, label="Speaker", interactive=True, info="Select the speaker")
 
 
-def process_ui_form(input_file, output_dir, worker_count, log_level, output_text, preview, skip_existing, use_pydub_merge,
+def process_ui_form(input_file, output_dir, worker_count, log_level, output_text, output_m4b, keep_chapter_files, preview, skip_existing, use_pydub_merge,
                     search_and_replace_file, title_mode, new_line_mode, chapter_start, chapter_end, remove_endnotes, remove_reference_numbers,
                     model, voices, speed, openai_output_format, instructions,
                     azure_language, azure_voice, azure_output_format, azure_break_duration,
                     edge_language, edge_voice, edge_output_format, proxy, edge_voice_rate, edge_volume, edge_pitch, edge_break_duration,
                     piper_executable_path, piper_docker_image, piper_language, piper_voice, piper_quality, piper_speaker,
                     piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence,
-                    selected_tts="Edge", piper_deployment="Docker"):
+                    selected_tts="Edge", piper_deployment="Docker", chapter_mode="auto"):
 
     input_path = getattr(input_file, "name", input_file)
     if not input_path:
@@ -96,6 +96,8 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
     config.output_folder = resolve_safe_output_dir(output_dir)
     config.preview = preview
     config.output_text = output_text
+    config.output_m4b = output_m4b
+    config.keep_chapter_files = keep_chapter_files
     config.log = log_level
     config.worker_count = worker_count
     config.no_prompt = True
@@ -103,6 +105,7 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
     config.use_pydub_merge = use_pydub_merge
 
     config.title_mode = title_mode
+    config.chapter_mode = chapter_mode
     config.newline_mode = new_line_mode
     config.chapter_start = chapter_start
     config.chapter_end = chapter_end
@@ -215,6 +218,10 @@ def host_ui(config):
             with gr.Column():
                 output_text = gr.Checkbox(label="Enable Output Text", value=False,
                                       info="Export a plain text file for each chapter.")
+                output_m4b = gr.Checkbox(label="Create M4B Audiobook", value=False,
+                                         info="Package all chapters into a single .m4b with chapter markers, book metadata and cover art.")
+                keep_chapter_files = gr.Checkbox(label="Keep Chapter Audio Files", value=False,
+                                                 info="With M4B, keep the per-chapter audio files and cover image. When off, they are deleted after the M4B is created (with Edge, chapters are then encoded straight to AAC to save time).")
                 preview = gr.Checkbox(label="Enable Preview Mode", value=False,
                                   info="It will not convert the to audio, only prepare chapters and cost. Recommended to toggle on when testing book parsing ***without*** audio generation.")
                 skip_existing = gr.Checkbox(label="Skip Existing Chapters", value=False,
@@ -228,8 +235,11 @@ def host_ui(config):
                 search_and_replace_file = gr.File(label="Select search and replace file (optional)", file_types=[".txt"], 
                                                  file_count="single", interactive=True)
 
+            chapter_mode = gr.Dropdown(["auto", "toc", "spine"], label="Chapter Mode", value="auto",
+                                       interactive=True,
+                                       info="toc: split and name chapters from the table of contents; spine: one chapter per file; auto: toc when it looks complete.")
             title_mode = gr.Dropdown(["auto", "tag_text", "first_few"], label="Title Mode", value="auto",
-                                     interactive=True, info="Choose the parse mode for chapter title.")
+                                     interactive=True, info="Choose the parse mode for chapter title (only when splitting by file).")
             new_line_mode = gr.Dropdown(["single", "double", "none"], label="New Line Mode", value="double",
                                  interactive=True, info="Choose the mode of detecting new paragraphs")
             chapter_start = gr.Slider(minimum=1, maximum=9999, step=1, label="Chapter Start", value=1,
@@ -371,14 +381,14 @@ def host_ui(config):
             gr.Button("Start", variant="primary").click(
                 fn=process_ui_form,
                 inputs=[
-                    input_file, output_dir, worker_count, log_level, output_text, preview, skip_existing, use_pydub_merge,
+                    input_file, output_dir, worker_count, log_level, output_text, output_m4b, keep_chapter_files, preview, skip_existing, use_pydub_merge,
                     search_and_replace_file, title_mode, new_line_mode, chapter_start, chapter_end, remove_endnotes, remove_reference_numbers,
                     model, voices, speed, openai_output_format, instructions,
                     azure_language, azure_voice, azure_output_format, azure_break_duration,
                     edge_language, edge_voice, edge_output_format, proxy, edge_voice_rate, edge_volume, edge_pitch, edge_break_duration,
                     piper_executable_path, piper_docker_image, piper_language, piper_voice, piper_quality, piper_speaker,
                     piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence,
-                    selected_tts, piper_deployment,
+                    selected_tts, piper_deployment, chapter_mode,
                 ],
                 outputs=None)
         with gr.Row():

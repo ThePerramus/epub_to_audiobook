@@ -55,7 +55,14 @@ def handle_args():
         "--title_mode",
         choices=["auto", "tag_text", "first_few"],
         default="auto",
-        help="Choose the parse mode for chapter title, 'tag_text' search 'title','h1','h2','h3' tag for title, 'first_few' set first 60 characters as title, 'auto' auto apply the best mode for current chapter.",
+        help="Choose the parse mode for chapter title, 'tag_text' search 'title','h1','h2','h3' tag for title, 'first_few' set first 60 characters as title, 'auto' auto apply the best mode for current chapter. Only used when chapters are split by file (see --chapter_mode).",
+    )
+    parser.add_argument(
+        "--chapter_mode",
+        choices=["auto", "toc", "spine"],
+        default="auto",
+        help="How to split chapters: 'toc' uses the book's table of contents (titles and split points, including several chapters in one file); "
+             "'spine' makes one chapter per file in reading order; 'auto' (default) uses the table of contents when it looks complete, otherwise 'spine'.",
     )
     parser.add_argument(
         "--chapter_start",
@@ -77,7 +84,13 @@ def handle_args():
     parser.add_argument(
         "--output_m4b",
         action="store_true",
-        help="Package chapter audio into a single M4B with chapter markers, book metadata, and cover art. Requires ffmpeg and ffprobe.",
+        help="Package chapter audio into a single M4B with chapter markers, book metadata, and cover art. Requires ffmpeg and ffprobe. "
+             "Chapter audio files are deleted after a successful packaging unless --keep_chapter_files is given.",
+    )
+    parser.add_argument(
+        "--keep_chapter_files",
+        action="store_true",
+        help="With --output_m4b, keep the per-chapter audio files (and cover image) instead of deleting them after packaging.",
     )
     parser.add_argument(
         "--remove_endnotes",

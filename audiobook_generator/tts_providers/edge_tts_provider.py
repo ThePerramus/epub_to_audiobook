@@ -8,6 +8,7 @@ import edge_tts
 from edge_tts import list_voices
 from pydub import AudioSegment
 
+from audiobook_generator.core.audio_packager import M4B_AAC_BITRATE
 from audiobook_generator.config.general_config import GeneralConfig
 from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.utils.utils import (
@@ -236,7 +237,7 @@ class EdgeTTSProvider(BaseTTSProvider):
                         voice_name=self.config.voice_name,
                         break_string=self.get_break_string().strip(),
                         break_duration=int(self.config.break_duration),
-                        output_format_ext=self.get_output_file_extension(),
+                        output_format_ext="mp3",
                         rate=self.config.voice_rate,
                         volume=self.config.voice_volume,
                         pitch=self.config.voice_pitch,
@@ -275,9 +276,16 @@ class EdgeTTSProvider(BaseTTSProvider):
         for seg in segments:
             combined += seg
 
-        # Export once to MP3 at the desired bitrate to avoid downsampling artifacts
-        target_bitrate = self._get_target_bitrate()
-        combined.export(output_file, format=self.get_output_file_extension(), bitrate=target_bitrate).close()
+        if self._chapters_are_m4b_intermediates():
+            # Encode straight to AAC so the M4B packager can join chapters without re-encoding.
+            # No edit list: timestamps start at 0, so FFmpeg's concat demuxer can copy chapters
+            # back to back without non-monotonic DTS errors.
+            combined.export(output_file, format="mp4", codec="aac", bitrate=M4B_AAC_BITRATE,
+                            parameters=["-use_editlist", "0"]).close()
+        else:
+            # Export once to MP3 at the desired bitrate to avoid downsampling artifacts
+            target_bitrate = self._get_target_bitrate()
+            combined.export(output_file, format="mp3", bitrate=target_bitrate).close()
 
         set_audio_tags(output_file, audio_tags)
 
@@ -290,9 +298,12 @@ class EdgeTTSProvider(BaseTTSProvider):
     def get_break_string(self):
         return " @BRK#"
 
+    def _chapters_are_m4b_intermediates(self) -> bool:
+        return bool(getattr(self.config, "output_m4b", False)) and not getattr(self.config, "keep_chapter_files", False)
+
     def get_output_file_extension(self):
         if self.config.output_format.endswith("mp3"):
-            return "mp3"
+            return "m4a" if self._chapters_are_m4b_intermediates() else "mp3"
         else:
             # Only mp3 supported in edge-tts https://github.com/rany2/edge-tts/issues/179
             raise NotImplementedError(
