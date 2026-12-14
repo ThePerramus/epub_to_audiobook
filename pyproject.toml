@@ -44,6 +44,9 @@ epub-to-audiobook-gui = "audiobook_generator.gui.app:main"
 [tool.setuptools.packages.find]
 include = ["audiobook_generator*"]
 
+[tool.setuptools.package-data]
+"audiobook_generator.gui" = ["app.png"]
+
 [tool.ruff]
 target-version = "py310"
 

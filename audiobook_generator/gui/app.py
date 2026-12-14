@@ -118,6 +118,11 @@ class App:
         logging.getLogger().setLevel(logging.INFO)
 
         root.title(APP_TITLE)
+        try:
+            self.icon = tk.PhotoImage(file=str(Path(__file__).with_name("app.png")))
+            root.iconphoto(True, self.icon)
+        except tk.TclError:
+            pass
         root.minsize(760, 640)
         if self.settings.geometry:
             root.geometry(self.settings.geometry)
@@ -892,6 +897,8 @@ def main(argv: Optional[list[str]] = None) -> None:
         try:
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            # Own taskbar entry and icon, also when run as pythonw.exe.
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ThePerramus.EpubToAudiobook")
         except (AttributeError, OSError):
             pass
     root = tk.Tk()

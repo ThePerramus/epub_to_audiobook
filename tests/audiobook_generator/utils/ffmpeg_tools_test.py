@@ -95,6 +95,25 @@ class TestDecodeAudio(unittest.TestCase):
         self.assertEqual(segment.channels, 1)
         self.assertEqual(int(segment.frame_count()), 24000)
 
+    @unittest.skipUnless(os.name == "nt", "uses a Windows folder that users cannot write to")
+    def test_works_from_a_read_only_working_directory(self):
+        # An app installed under Program Files starts there; FFmpeg must not need to write to it.
+        silence = io.BytesIO()
+        with wave.open(silence, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(bytes(1600))
+        mp3 = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "mp3", "pipe:1"],
+                             input=silence.getvalue(), capture_output=True, check=True).stdout
+        previous = os.getcwd()
+        os.chdir(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"))
+        try:
+            segment = ffmpeg_tools.decode_audio(mp3, "mp3")
+        finally:
+            os.chdir(previous)
+        self.assertGreater(len(segment), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

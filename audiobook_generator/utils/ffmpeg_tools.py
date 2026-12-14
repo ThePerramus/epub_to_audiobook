@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import warnings
 from functools import lru_cache
 from typing import Optional
@@ -76,14 +77,19 @@ def configure_pydub() -> None:
 
 def decode_audio(data: bytes, input_format: Optional[str] = None) -> AudioSegment:
     """Decode any FFmpeg-readable audio to a 16-bit PCM AudioSegment without ffprobe."""
-    command = [ffmpeg_path(), "-nostdin", "-v", "error"]
-    if input_format:
-        command += ["-f", input_format]
-    # "cache:" makes the piped input seekable, so FFmpeg can read gapless info (encoder
-    # delay and padding) and trim it, exactly as pydub does.
-    command += ["-read_ahead_limit", "-1", "-i", "cache:pipe:0",
-                "-vn", "-acodec", "pcm_s16le", "-f", "wav", "pipe:1"]
-    result = subprocess.run(command, input=data, capture_output=True, check=True)
+    # The input goes through a temporary file, not a pipe: FFmpeg needs a seekable input
+    # to read gapless info (encoder delay and padding) and trim it, exactly as pydub does.
+    # (Its "cache:" protocol would do that for a pipe, but it writes its own temporary file
+    # under /tmp or the working directory, which fails when that is not writable.)
+    with tempfile.TemporaryDirectory(prefix="eta-decode-") as directory:
+        source = os.path.join(directory, "input")
+        with open(source, "wb") as handle:
+            handle.write(data)
+        command = [ffmpeg_path(), "-nostdin", "-v", "error"]
+        if input_format:
+            command += ["-f", input_format]
+        command += ["-i", source, "-vn", "-acodec", "pcm_s16le", "-f", "wav", "pipe:1"]
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=True)
     # A WAV written to a pipe has placeholder sizes in its header; fix them as pydub does.
     wav = bytearray(result.stdout)
     fix_wav_headers(wav)

@@ -184,6 +184,15 @@ The M4B is saved as `Author - Title.m4b` in the chosen folder. Chapter audio is 
 - **Advanced options**: pitch, volume, pause between paragraphs, chapters converted at once, chapter detection (`--chapter_mode`), footnotes, removal of note numbers, references and URLs, and a search & replace file to fix pronunciations.
 - Drop an EPUB on the window, or pass it on the command line (`epub-to-audiobook-gui book.epub`), to open it.
 
+### Building the Windows executable
+
+```powershell
+.\packaging\build_exe.ps1                                   # uses ffmpeg from PATH
+.\packaging\build_exe.ps1 -FFmpeg "C:\path\to\ffmpeg.exe"   # or a given ffmpeg
+```
+
+The result is the folder `dist\EPUB a Audiolibro\` (about 140 MB, most of it FFmpeg): copy it anywhere and run `EPUB a Audiolibro.exe`. Python and FFmpeg do not need to be installed on the target machine; only `ffmpeg.exe` is bundled (ffprobe is not needed). Use a static FFmpeg build such as the gyan.dev "essentials" one; note that it is GPL-licensed, so a copy you distribute must follow its terms. `packaging/make_icon.py` redraws the icon (needs Pillow).
+
 ## Usage
 
 To convert an EPUB ebook to an audiobook, run the following command, specifying the TTS provider of your choice with the `--tts` option:

@@ -45,3 +45,7 @@ piper_models/*
 test.py
 
 logs/
+
+# Desktop app build (packaging/build_exe.ps1)
+/build/
+/dist/
