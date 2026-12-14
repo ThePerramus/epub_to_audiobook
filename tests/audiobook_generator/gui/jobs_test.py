@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from audiobook_generator.core.conversion_service import ConversionResult
 from audiobook_generator.gui import jobs
-from audiobook_generator.gui.jobs import ConversionJob, JobRequest, VoiceSettings
+from audiobook_generator.gui.jobs import ConversionJob, JobRequest, TextSettings, VoiceSettings
 
 
 def make_result(folder, status="succeeded", cancelled=False, m4b_path=None):
@@ -36,6 +36,30 @@ class TestHelpers(unittest.TestCase):
         self.assertTrue(config.output_m4b)
         self.assertTrue(config.skip_existing)
         self.assertTrue(config.no_prompt)
+
+    def test_build_config_maps_text_settings(self):
+        text = TextSettings(footnote_mode="inline", remove_endnotes=True, remove_reference_numbers=True,
+                            remove_urls=True, search_and_replace_file="reemplazos.txt")
+        config = jobs.build_config("libro.epub", text=text, worker_count=3)
+        self.assertEqual(config.footnote_mode, "inline")
+        self.assertTrue(config.remove_endnotes)
+        self.assertTrue(config.remove_reference_numbers)
+        self.assertTrue(config.remove_urls)
+        self.assertEqual(config.search_and_replace_file, "reemplazos.txt")
+        self.assertEqual(config.worker_count, 3)
+        default = jobs.build_config("libro.epub")
+        self.assertEqual(default.footnote_mode, "keep")
+        self.assertFalse(default.remove_urls)
+
+    def test_preview_text(self):
+        self.assertEqual(jobs.preview_text("  Hola @BRK#   mundo.  "), "Hola mundo.")
+        sentence = "Primera frase con varias palabras. " * 10
+        sample = jobs.preview_text(sentence)
+        self.assertTrue(sample.endswith("palabras."))
+        self.assertLessEqual(len(sample), jobs.PREVIEW_MAX_CHARS)
+        words = jobs.preview_text("palabra " * 60)
+        self.assertTrue(words.endswith("palabra…"))
+        self.assertLessEqual(len(words), jobs.PREVIEW_MAX_CHARS + 1)
 
     def test_voice_label(self):
         self.assertEqual(jobs.voice_label("es-AR-ElenaNeural"), "Elena")
@@ -70,6 +94,21 @@ class TestWorkFolder(unittest.TestCase):
             self.assertFalse(jobs.prepare_work_folder(folder, request))
             self.assertTrue(jobs.prepare_work_folder(folder, request))
             request.chapter_mode = "spine"
+            self.assertFalse(jobs.prepare_work_folder(folder, request))
+
+    def test_text_options_and_replacements_invalidate_resume(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / ".partes"
+            rules = Path(directory) / "reglas.txt"
+            rules.write_text("Sr\\.==Señor", encoding="utf-8")
+            request = JobRequest("libro.epub", directory)
+            jobs.prepare_work_folder(folder, request)
+            request.text.remove_urls = True
+            self.assertFalse(jobs.prepare_work_folder(folder, request))
+            request.text.search_and_replace_file = str(rules)
+            self.assertFalse(jobs.prepare_work_folder(folder, request))
+            self.assertTrue(jobs.prepare_work_folder(folder, request))
+            rules.write_text("Dr\\.==Doctor", encoding="utf-8")
             self.assertFalse(jobs.prepare_work_folder(folder, request))
 
     def test_corrupt_marker_is_not_resumable(self):
@@ -152,6 +191,7 @@ class TestConversionJob(unittest.TestCase):
             self.assertEqual(delivered, Path(directory) / "La Autora - El Libro.m4b")
             config, indices, cancel_event = FakeService.calls[0]
             self.assertEqual(indices, [2, 3])
+            self.assertEqual(config.footnote_mode, "keep")
             self.assertFalse(config.skip_existing)
             self.assertIsInstance(cancel_event, threading.Event)
 

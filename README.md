@@ -180,6 +180,10 @@ epub-to-audiobook-gui        # or: python main_gui.py
 
 The M4B is saved as `Author - Title.m4b` in the chosen folder. Chapter audio is built in a hidden `.Author - Title.partes` folder that is removed when the book is done; if a conversion is cancelled or fails, converting again with the same voice settings reuses the chapters already generated. Your choices (voice, speed, output folder, format) are remembered between sessions.
 
+- **Listen** plays a short sample of the selected voice reading the book (the highlighted chapter), with the current speed, pitch and volume.
+- **Advanced options**: pitch, volume, pause between paragraphs, chapters converted at once, chapter detection (`--chapter_mode`), footnotes, removal of note numbers, references and URLs, and a search & replace file to fix pronunciations.
+- Drop an EPUB on the window, or pass it on the command line (`epub-to-audiobook-gui book.epub`), to open it.
+
 ## Usage
 
 To convert an EPUB ebook to an audiobook, run the following command, specifying the TTS provider of your choice with the `--tts` option:

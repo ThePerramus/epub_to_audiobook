@@ -2,11 +2,11 @@
 
 import json
 import os
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Optional
 
-from audiobook_generator.gui.jobs import VoiceSettings
+from audiobook_generator.gui.jobs import TextSettings, VoiceSettings
 
 
 def settings_path() -> Path:
@@ -17,11 +17,32 @@ def settings_path() -> Path:
 @dataclass
 class GuiSettings:
     voice: VoiceSettings = field(default_factory=VoiceSettings)
+    text: TextSettings = field(default_factory=TextSettings)
     output_dir: str = ""
     output_m4b: bool = True
     chapter_mode: str = "auto"
     last_open_dir: str = ""
     geometry: str = ""
+    worker_count: int = 1
+    show_advanced: bool = False
+
+
+def _same_type(value, default) -> bool:
+    # bool is a subclass of int: keep them apart.
+    return type(value) is type(default) or (type(default) is float and type(value) is int)
+
+
+def _fill(target, data: dict) -> None:
+    """Copy known keys of matching types from data into a settings dataclass, recursively."""
+    for f in fields(target):
+        if f.name not in data:
+            continue
+        current, value = getattr(target, f.name), data[f.name]
+        if is_dataclass(current):
+            if isinstance(value, dict):
+                _fill(current, value)
+        elif _same_type(value, current):
+            setattr(target, f.name, value)
 
 
 def load_settings(path: Optional[Path] = None) -> GuiSettings:
@@ -31,16 +52,8 @@ def load_settings(path: Optional[Path] = None) -> GuiSettings:
     except (OSError, ValueError):
         return GuiSettings()
     settings = GuiSettings()
-    known = {f.name for f in fields(GuiSettings)} - {"voice"}
-    for key, value in data.items():
-        if key in known and isinstance(value, type(getattr(settings, key))):
-            setattr(settings, key, value)
-    voice = data.get("voice")
-    if isinstance(voice, dict):
-        for f in fields(VoiceSettings):
-            value = voice.get(f.name)
-            if isinstance(value, type(getattr(settings.voice, f.name))):
-                setattr(settings.voice, f.name, value)
+    if isinstance(data, dict):
+        _fill(settings, data)
     return settings
 
 

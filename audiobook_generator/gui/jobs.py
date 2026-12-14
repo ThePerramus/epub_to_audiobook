@@ -1,5 +1,6 @@
 """Conversion jobs for the desktop GUI, independent of the toolkit (and testable)."""
 
+import hashlib
 import json
 import os
 import queue
@@ -46,10 +47,20 @@ class VoiceSettings:
 
 
 @dataclass
+class TextSettings:
+    footnote_mode: str = "keep"          # keep | remove | inline
+    remove_endnotes: bool = False
+    remove_reference_numbers: bool = False
+    remove_urls: bool = False
+    search_and_replace_file: str = ""
+
+
+@dataclass
 class JobRequest:
     epub_path: str
     output_dir: str
     voice: VoiceSettings = field(default_factory=VoiceSettings)
+    text: TextSettings = field(default_factory=TextSettings)
     output_m4b: bool = True
     chapter_indices: Optional[list[int]] = None
     chapter_mode: str = "auto"
@@ -58,9 +69,15 @@ class JobRequest:
 
 def build_config(input_file: str, output_folder: Optional[str] = None, voice: Optional[VoiceSettings] = None,
                  chapter_mode: str = "auto", output_m4b: bool = False, worker_count: int = 1,
-                 skip_existing: bool = False) -> GeneralConfig:
+                 skip_existing: bool = False, text: Optional[TextSettings] = None) -> GeneralConfig:
     voice = voice or VoiceSettings()
+    text = text or TextSettings()
     args = SimpleNamespace(**_DEFAULTS)
+    args.footnote_mode = text.footnote_mode
+    args.remove_endnotes = text.remove_endnotes
+    args.remove_reference_numbers = text.remove_reference_numbers
+    args.remove_urls = text.remove_urls
+    args.search_and_replace_file = text.search_and_replace_file
     args.input_file = input_file
     args.output_folder = output_folder
     args.language = voice.language
@@ -119,9 +136,44 @@ def work_folder(request: JobRequest, title: str, author: str) -> Path:
     return Path(request.output_dir) / f".{book_basename(title, author)}.partes"
 
 
+def _file_digest(path: str) -> Optional[str]:
+    try:
+        return hashlib.sha1(Path(path).read_bytes()).hexdigest() if path else None
+    except OSError:
+        return None
+
+
 def _job_signature(request: JobRequest) -> dict:
     """Settings that change the chapter audio; resuming is only safe when they match."""
-    return {"voice": asdict(request.voice), "chapter_mode": request.chapter_mode, "m4b": request.output_m4b}
+    return {"voice": asdict(request.voice), "text": asdict(request.text),
+            "replacements": _file_digest(request.text.search_and_replace_file),
+            "chapter_mode": request.chapter_mode, "m4b": request.output_m4b}
+
+
+PREVIEW_MAX_CHARS = 220
+
+
+def preview_text(text: str, limit: int = PREVIEW_MAX_CHARS) -> str:
+    """A short, clean sample of book text to try a voice: whole sentences when possible."""
+    text = re.sub(r"\s+", " ", text.replace("@BRK#", " ")).strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(mark) for mark in (". ", "? ", "! ", "; "))
+    if end >= limit // 3:
+        return cut[: end + 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > 0 else cut) + "…"
+
+
+def synthesize_preview(text: str, voice: VoiceSettings, mp3_path: str) -> None:
+    """Speak a short sample with Edge TTS into an MP3 file (blocking; run it in a thread)."""
+    import edge_tts
+
+    edge_tts.Communicate(
+        text, voice.voice, rate=f"{int(voice.rate):+d}%", volume=f"{int(voice.volume):+d}%",
+        pitch=f"{int(voice.pitch):+d}Hz",
+    ).save_sync(mp3_path)
 
 
 def _hide(path: Path) -> None:
@@ -198,7 +250,7 @@ class ConversionJob(threading.Thread):
             config = build_config(
                 self.request.epub_path, str(folder), self.request.voice, self.request.chapter_mode,
                 output_m4b=self.request.output_m4b, worker_count=self.request.worker_count,
-                skip_existing=resumable,
+                skip_existing=resumable, text=self.request.text,
             )
             result = self._service_factory().convert(
                 config,
