@@ -169,6 +169,17 @@ The WebUI will be accessible at `http://localhost:7860` or `http://127.0.0.1:786
 
 The WebUI is a web application that runs on your local machine. It's currently not designed to be accessible from the open internet. There is no authorization mechanism in place. So you should not expose it to the open internet otherwise it would lead to unauthorized access to your TTS providers.
 
+## Desktop App (Edge TTS)
+
+A small desktop window (Tkinter, no web server) for the common case: open an EPUB, pick chapters and an Edge TTS voice, and get one M4B audiobook with chapters, cover and metadata (or one MP3 per chapter).
+
+```bash
+pip install -e ".[gui]"
+epub-to-audiobook-gui        # or: python main_gui.py
+```
+
+The M4B is saved as `Author - Title.m4b` in the chosen folder. Chapter audio is built in a hidden `.Author - Title.partes` folder that is removed when the book is done; if a conversion is cancelled or fails, converting again with the same voice settings reuses the chapters already generated. Your choices (voice, speed, output folder, format) are remembered between sessions.
+
 ## Usage
 
 To convert an EPUB ebook to an audiobook, run the following command, specifying the TTS provider of your choice with the `--tts` option:

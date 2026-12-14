@@ -1,0 +1,211 @@
+"""Conversion jobs for the desktop GUI, independent of the toolkit (and testable)."""
+
+import json
+import os
+import queue
+import re
+import threading
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Optional
+
+from audiobook_generator.config.general_config import GeneralConfig
+from audiobook_generator.core.conversion_service import ConversionResult, ConversionService
+from audiobook_generator.utils.filename_sanitizer import audiobook_filename_base, make_safe_filename
+
+# Typical Edge TTS speaking speed at rate +0 % (Spanish and English voices), for estimates.
+SPEECH_CHARS_PER_SECOND = 15.0
+
+EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3"
+JOB_MARKER = ".eta-job.json"
+_CHAPTER_FILE = re.compile(r"^\d{4}_.*\.(mp3|m4a)$", re.IGNORECASE)
+_COVER_FILE = re.compile(r"^cover\.(jpg|jpeg|png|gif|webp)$", re.IGNORECASE)
+
+# Same defaults as the command line.
+_DEFAULTS = dict(
+    preview=False, output_text=False, output_m4b=False, keep_chapter_files=False, log="INFO",
+    no_prompt=True, skip_existing=False, worker_count=1, use_pydub_merge=False,
+    title_mode="auto", chapter_mode="auto", newline_mode="double", chapter_start=1, chapter_end=-1,
+    remove_endnotes=False, remove_reference_numbers=False, remove_urls=False, footnote_mode="keep",
+    zh_convert="none", search_and_replace_file="", tts="edge", language="es-AR",
+    voice_name="es-AR-ElenaNeural", output_format=EDGE_OUTPUT_FORMAT, model_name=None,
+    instructions=None, speed=1.0, break_duration="1250", voice_rate="+0%", voice_volume="+0%",
+    voice_pitch="+0Hz", proxy=None,
+)
+
+
+@dataclass
+class VoiceSettings:
+    language: str = "es-AR"
+    voice: str = "es-AR-ElenaNeural"
+    rate: int = 0      # percent, -50..+100
+    pitch: int = 0     # Hz
+    volume: int = 0    # percent
+    break_ms: int = 1250
+
+
+@dataclass
+class JobRequest:
+    epub_path: str
+    output_dir: str
+    voice: VoiceSettings = field(default_factory=VoiceSettings)
+    output_m4b: bool = True
+    chapter_indices: Optional[list[int]] = None
+    chapter_mode: str = "auto"
+    worker_count: int = 1
+
+
+def build_config(input_file: str, output_folder: Optional[str] = None, voice: Optional[VoiceSettings] = None,
+                 chapter_mode: str = "auto", output_m4b: bool = False, worker_count: int = 1,
+                 skip_existing: bool = False) -> GeneralConfig:
+    voice = voice or VoiceSettings()
+    args = SimpleNamespace(**_DEFAULTS)
+    args.input_file = input_file
+    args.output_folder = output_folder
+    args.language = voice.language
+    args.voice_name = voice.voice
+    args.voice_rate = f"{int(voice.rate):+d}%"
+    args.voice_pitch = f"{int(voice.pitch):+d}Hz"
+    args.voice_volume = f"{int(voice.volume):+d}%"
+    args.break_duration = str(int(voice.break_ms))
+    args.chapter_mode = chapter_mode
+    args.output_m4b = output_m4b
+    args.worker_count = worker_count
+    args.skip_existing = skip_existing
+    return GeneralConfig(args)
+
+
+def voice_label(voice_name: str) -> str:
+    """'es-AR-ElenaNeural' -> 'Elena', 'en-US-AvaMultilingualNeural' -> 'Ava (multilingüe)'."""
+    name = voice_name.split("-", 2)[-1]
+    if name.endswith("MultilingualNeural"):
+        return name[: -len("MultilingualNeural")] + " (multilingüe)"
+    return name[: -len("Neural")] if name.endswith("Neural") else name
+
+
+def estimate_seconds(chars: int, rate: int = 0) -> float:
+    return chars / (SPEECH_CHARS_PER_SECOND * max(0.1, 1 + rate / 100))
+
+
+def format_duration(seconds: float) -> str:
+    seconds = int(round(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes = rest // 60
+    if hours:
+        return f"{hours} h {minutes:02d} min"
+    if minutes:
+        return f"{minutes} min"
+    return f"{seconds} s"
+
+
+def book_basename(title: str, author: str) -> str:
+    """'Author - Title', safe as a file or folder name (spaces kept)."""
+    filename = make_safe_filename(audiobook_filename_base(title, author), None, ".", ".m4b",
+                                  collision_check=False, keep_spaces=True)
+    return filename[: -len(".m4b")]
+
+
+def final_path(request: JobRequest, title: str, author: str) -> Path:
+    """Where the result goes: the .m4b file, or the folder of per-chapter MP3 files."""
+    base = book_basename(title, author)
+    return Path(request.output_dir) / (f"{base}.m4b" if request.output_m4b else base)
+
+
+def work_folder(request: JobRequest, title: str, author: str) -> Path:
+    if not request.output_m4b:
+        return final_path(request, title, author)
+    # Chapter files for an M4B are intermediates: keep them out of sight in a hidden folder.
+    return Path(request.output_dir) / f".{book_basename(title, author)}.partes"
+
+
+def _job_signature(request: JobRequest) -> dict:
+    """Settings that change the chapter audio; resuming is only safe when they match."""
+    return {"voice": asdict(request.voice), "chapter_mode": request.chapter_mode, "m4b": request.output_m4b}
+
+
+def _hide(path: Path) -> None:
+    if os.name == "nt":
+        import ctypes
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x2)  # FILE_ATTRIBUTE_HIDDEN
+
+
+def prepare_work_folder(folder: Path, request: JobRequest) -> bool:
+    """Create the work folder. Returns True when chapters from an interrupted run with the
+    same settings can be reused (skip existing), False when they must be regenerated."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if request.output_m4b and folder.name.startswith("."):
+        _hide(folder)
+    marker = folder / JOB_MARKER
+    signature = _job_signature(request)
+    try:
+        resumable = json.loads(marker.read_text(encoding="utf-8")) == signature
+    except (OSError, ValueError):
+        resumable = False
+    marker.write_text(json.dumps(signature, ensure_ascii=False), encoding="utf-8")
+    return resumable
+
+
+def _remove_job_files(folder: Path) -> None:
+    """Delete only what a job writes (chapter audio, cover, marker), then the folder if empty."""
+    for entry in folder.iterdir():
+        if entry.is_file() and (entry.name == JOB_MARKER or _CHAPTER_FILE.match(entry.name)
+                                or _COVER_FILE.match(entry.name)):
+            entry.unlink()
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
+
+
+def finish_job(request: JobRequest, result: ConversionResult, folder: Path) -> Optional[Path]:
+    """Deliver a successful job: move the M4B next to the books, or tidy the MP3 folder.
+    Returns the final file or folder, or None if the job did not succeed."""
+    if result.status != "succeeded" or result.cancelled:
+        return None
+    if request.output_m4b:
+        if not result.m4b_path:
+            return None
+        target = final_path(request, result.book_title, result.book_author)
+        os.replace(result.m4b_path, target)
+        _remove_job_files(folder)
+        return target
+    (folder / JOB_MARKER).unlink(missing_ok=True)
+    return folder
+
+
+class ConversionJob(threading.Thread):
+    """Runs one conversion in the background and reports through a queue:
+    ("event", ConversionEvent), then ("done", (result, final_path)) or ("error", exception)."""
+
+    def __init__(self, request: JobRequest, title: str, author: str,
+                 service_factory=ConversionService):
+        super().__init__(daemon=True, name="conversion")
+        self.request = request
+        self.title = title
+        self.author = author
+        self.messages: "queue.Queue[tuple[str, object]]" = queue.Queue()
+        self.cancel_event = threading.Event()
+        self._service_factory = service_factory
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+
+    def run(self) -> None:
+        try:
+            folder = work_folder(self.request, self.title, self.author)
+            resumable = prepare_work_folder(folder, self.request)
+            config = build_config(
+                self.request.epub_path, str(folder), self.request.voice, self.request.chapter_mode,
+                output_m4b=self.request.output_m4b, worker_count=self.request.worker_count,
+                skip_existing=resumable,
+            )
+            result = self._service_factory().convert(
+                config,
+                chapter_indices=self.request.chapter_indices,
+                on_event=lambda event: self.messages.put(("event", event)),
+                cancel_event=self.cancel_event,
+            )
+            self.messages.put(("done", (result, finish_job(self.request, result, folder))))
+        except Exception as error:  # reported to the user by the GUI
+            self.messages.put(("error", error))

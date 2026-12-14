@@ -25,9 +25,10 @@ class TestPackaging(unittest.TestCase):
                 "epub-to-audiobook-ui": "audiobook_generator.ui.cli:main",
             },
         )
-        self.assertEqual(set(project["optional-dependencies"]), {"ui", "zh", "dev"})
+        self.assertEqual(project["gui-scripts"], {"epub-to-audiobook-gui": "audiobook_generator.gui.app:main"})
+        self.assertEqual(set(project["optional-dependencies"]), {"ui", "gui", "zh", "dev"})
         for dependency in project["dependencies"]:
-            self.assertFalse(dependency.lower().startswith(("gradio", "numpy")), dependency)
+            self.assertFalse(dependency.lower().startswith(("gradio", "numpy", "sv-ttk")), dependency)
 
     def test_cli_wrapper_reexports_package_functions(self):
         self.assertIs(main.handle_args, cli.handle_args)

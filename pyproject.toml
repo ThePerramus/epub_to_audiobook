@@ -30,12 +30,16 @@ ui = [
     "gradio_log==0.0.8",
     'numpy<2.0; python_version < "3.13" and platform_machine == "x86_64"',
 ]
+gui = ["sv-ttk>=2.6"]
 zh = ["opencc-python-reimplemented>=0.1.7"]
 dev = ["ruff>=0.15.0", "pytest>=8.0.0"]
 
 [project.scripts]
 epub-to-audiobook = "audiobook_generator.cli:main"
 epub-to-audiobook-ui = "audiobook_generator.ui.cli:main"
+
+[project.gui-scripts]
+epub-to-audiobook-gui = "audiobook_generator.gui.app:main"
 
 [tool.setuptools.packages.find]
 include = ["audiobook_generator*"]
