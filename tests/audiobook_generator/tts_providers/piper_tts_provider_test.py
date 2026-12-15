@@ -18,6 +18,7 @@ from audiobook_generator.core.audio_tags import AudioTags
 from audiobook_generator.core.cover_image import CoverImage
 from audiobook_generator.tts_providers import piper_tts_provider as piper
 from audiobook_generator.utils import docker_helper
+from tests.test_utils import requires_symlinks
 
 
 class TestPiperTtsProvider(unittest.TestCase):
@@ -95,6 +96,7 @@ class TestPiperTtsProvider(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs, {"input": b"Hello world.", "check": True})
         from_wav.assert_not_called()
 
+    @requires_symlinks
     def test_local_mp3_export_preserves_tags_and_cover(self):
         output_file = self.wav_path.with_suffix(".mp3")
         target = self.wav_path.with_suffix(".bak")
@@ -183,6 +185,7 @@ class TestPiperTtsProvider(unittest.TestCase):
                     self.provider.download_voice_model()
         get.assert_not_called()
 
+    @requires_symlinks
     def test_bare_command_uses_path_and_rejects_linked_child_output(self):
         workdir = self.executable.parent / "work"
         workdir.mkdir()

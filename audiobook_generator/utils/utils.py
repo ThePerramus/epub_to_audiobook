@@ -294,7 +294,7 @@ def pydub_merge_audio_segments(tmp_files: List[str], output_file: str, output_fo
                 codec = ["-c:a", "libopus"] if output_format == "ogg" else []
                 subprocess.run(
                     [ffmpeg_path(), "-nostdin", "-v", "error", "-i", str(decoded), *codec, str(merged)],
-                    capture_output=True, text=True, check=True,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
                 )
             os.replace(merged, output_file)
         logger.debug(f"Final output file exported: {output_file}")
@@ -329,7 +329,7 @@ def _probe_merge_stream(path: str) -> dict:
          "-read_intervals", "%+#1", "-show_entries",
          "stream=codec_name,sample_rate,channels,channel_layout,extradata_hash:packet_side_data=side_data_type",
          "-show_data_hash", "sha256", "-of", "json", "-i", path],
-        capture_output=True, text=True, check=True, timeout=60,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=60,
     )
     info = json.loads(result.stdout)
     streams = info["streams"]
@@ -375,7 +375,7 @@ def ffmpeg_merge_audio_segments(audio_segments: List[io.BytesIO], output_file: s
                 concat_path = staging / "concat.txt"
                 concat_path.write_text(build_concat_list(files), encoding="utf-8")
                 command += ["-f", "concat", "-safe", "0", "-i", str(concat_path), "-map", "0:a:0", "-c:a", "copy"]
-            subprocess.run(command + [str(merged)], cwd=staging, capture_output=True, text=True, check=True)
+            subprocess.run(command + [str(merged)], cwd=staging, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
         except (subprocess.SubprocessError, OSError, ValueError) as copy_error:
             diagnostic = getattr(copy_error, "stderr", None) or str(copy_error)
             logger.debug("Audio stream copy unavailable, decoding chunks separately: %s", diagnostic.strip())

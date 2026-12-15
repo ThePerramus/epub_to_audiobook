@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from audiobook_generator.core.audio_packager import probe_audio_duration_ms
 from audiobook_generator.utils.utils import merge_audio_segments, save_segment_tmp
+from tests.test_utils import requires_symlinks
 
 
 def wav_tone(frames, frequency, rate=8000):
@@ -175,6 +176,7 @@ class TestFFmpegAudioMerge(unittest.TestCase):
                 ).stdout
                 self.assertEqual(len(pcm), (4848 + 6000) * 2)
 
+    @requires_symlinks
     def test_merges_replace_output_symlink_without_modifying_its_target(self):
         target = self.directory / "outside"
         target.write_bytes(b"original")

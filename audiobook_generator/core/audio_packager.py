@@ -38,7 +38,7 @@ def probe_audio_duration_ms(file_path: str) -> int:
         result = subprocess.run(
             [probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
              "-i", str(Path(file_path).absolute())],
-            capture_output=True, text=True, check=True, timeout=60,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=60,
         )
         return max(1, int(round(float(result.stdout.strip()) * 1000)))
     return max(1, int(round(length * 1000))) if length else 0

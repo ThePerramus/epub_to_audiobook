@@ -177,7 +177,7 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
         self.assertEqual(result, str(self.output))
         probe = subprocess.run(
             ["ffprobe", "-v", "error", "-show_chapters", "-show_streams", "-of", "json", result],
-            check=True, capture_output=True, text=True,
+            check=True, capture_output=True, text=True, encoding="utf-8",
         )
         info = json.loads(probe.stdout)
         chapters = info["chapters"]
@@ -281,7 +281,7 @@ class TestAudioPackagerRoundTrip(unittest.TestCase):
             ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_chapters",
              "-show_entries", "stream=duration:chapter:chapter_tags=title", "-of", "json",
              "-i", str(self.output)],
-            check=True, capture_output=True, text=True,
+            check=True, capture_output=True, text=True, encoding="utf-8",
         )
         info = json.loads(probe.stdout)
         self.assertEqual([chapter["tags"]["title"] for chapter in info["chapters"]],
