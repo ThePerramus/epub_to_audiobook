@@ -15,7 +15,6 @@ import tempfile
 import threading
 import time
 import tkinter as tk
-import wave
 from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -41,7 +40,7 @@ from audiobook_generator.tts_providers.edge_tts_provider import (
     get_edge_tts_supported_language,
     get_edge_tts_supported_voices,
 )
-from audiobook_generator.utils.ffmpeg_tools import decode_audio, ffmpeg_path, hide_subprocess_windows
+from audiobook_generator.utils.ffmpeg_tools import ffmpeg_path, hide_subprocess_windows
 
 try:
     import winsound
@@ -289,7 +288,7 @@ class App:
         self.pitch_var, self.pitch_scale, self._pitch_changed = scale(0, 0, "Tono", -50, 50, "Hz")
         self.volume_var, self.volume_scale, self._volume_changed = scale(0, 3, "Volumen", -50, 50, "%")
 
-        ttk.Label(frame, text="Pausa entre párrafos").grid(row=1, column=0, sticky="w", padx=(0, 12), pady=3)
+        ttk.Label(frame, text="Pausa en títulos").grid(row=1, column=0, sticky="w", padx=(0, 12), pady=3)
         pause = ttk.Frame(frame)
         pause.grid(row=1, column=1, columnspan=2, sticky="w")
         self.break_var = tk.IntVar(value=1250)
@@ -467,7 +466,6 @@ class App:
         settings = self.settings.voice
         text = self._sample_text()
         token = self.preview_token
-        mp3 = os.path.join(self.temp_dir, f"muestra-{token}.mp3")
         wav = os.path.join(self.temp_dir, f"muestra-{token}.wav")
         self.preview_busy = True
         self.preview_button.configure(text="… Generando")
@@ -475,14 +473,8 @@ class App:
 
         def make():
             try:
-                synthesize_preview(text, settings, mp3)
-                audio = decode_audio(Path(mp3).read_bytes(), "mp3")
-                with wave.open(wav, "wb") as output:
-                    output.setnchannels(audio.channels)
-                    output.setsampwidth(audio.sample_width)
-                    output.setframerate(audio.frame_rate)
-                    output.writeframes(audio.raw_data)
-                self.tasks.put(("preview", token, wav, len(audio)))
+                duration = synthesize_preview(text, settings, wav)
+                self.tasks.put(("preview", token, wav, duration))
             except Exception as error:
                 logger.warning("Voice preview failed: %s", error)
                 self.tasks.put(("preview_error", token, error))

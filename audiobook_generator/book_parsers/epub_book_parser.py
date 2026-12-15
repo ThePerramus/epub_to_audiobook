@@ -135,6 +135,53 @@ def _strip_breaks(text: str, break_string: str) -> str:
     return re.sub(rf"^(?:\s|{token})+|(?:\s|{token})+$", "", text)
 
 
+# newline_mode "structure": paragraphs come from the HTML structure, not from blank lines.
+_SOFT_BREAK = "\x01"  # end of a paragraph: becomes the end of a sentence
+_HARD_BREAK = "\x02"  # around titles: becomes a real pause (break_string)
+_HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+_TITLE_LINE_MAX = 60
+_SENTENCE_END = ".!?…:;,"
+_CLOSERS = "»\"”’)]"
+
+
+def _mark_structure(soup) -> None:
+    """Mark where paragraphs end and where titles are, in place.
+
+    Headings, and short blocks that do not end like a sentence (a book's title page,
+    "Capítulo 3", a lone chapter number), get a real pause before and after. Other blocks
+    end their sentence. Real pauses are few on purpose: Edge TTS makes one request per
+    stretch between pauses, and each extra request costs about 1.6 s.
+    """
+    for br in soup.find_all("br"):
+        br.replace_with(_SOFT_BREAK)
+    for element in soup.find_all([tag for tag in _BLOCK_TAGS if tag != "body"]):
+        text = element.get_text(" ", strip=True)
+        if not text:
+            continue
+        title_like = element.name in _HEADING_TAGS or (
+            len(text) <= _TITLE_LINE_MAX and text.rstrip(_CLOSERS)[-1:] not in _SENTENCE_END)
+        if title_like:
+            element.insert_before(_HARD_BREAK)
+            element.append(_HARD_BREAK)
+        else:
+            element.append(_SOFT_BREAK)
+
+
+def _structure_text(raw: str, break_string: str) -> str:
+    """Turn the marks left by _mark_structure into sentence ends and pauses."""
+    text = re.sub(rf"[\s{_SOFT_BREAK}{_HARD_BREAK}]*{_HARD_BREAK}[\s{_SOFT_BREAK}{_HARD_BREAK}]*", _HARD_BREAK, raw)
+    text = re.sub(rf"\s*{_SOFT_BREAK}[\s{_SOFT_BREAK}]*", _SOFT_BREAK, text)
+    # A paragraph or title without final punctuation gets a period, so the voice stops there
+    # instead of running into the next line ("PRÓLOGO Esta adaptación…"). Table-of-contents
+    # markers (private use characters) are not text.
+    no_end = re.escape(_SENTENCE_END + _CLOSERS)
+    markers = "\uE000-\uF8FF\U000F0000-\U000FFFFD"
+    text = re.sub(rf"([^{no_end}\s{markers}{_SOFT_BREAK}{_HARD_BREAK}])([{re.escape(_CLOSERS)}]*)(?=[{markers}]*(?:[{_SOFT_BREAK}{_HARD_BREAK}]|\Z))",
+                  r"\1\2.", text)
+    text = text.strip(f" \t\r\n{_SOFT_BREAK}{_HARD_BREAK}")
+    return text.replace(_SOFT_BREAK, " ").replace(_HARD_BREAK, break_string)
+
+
 def html_to_text(html: str) -> Optional[str]:
     """Book descriptions are often HTML: keep paragraph breaks, drop inline markup."""
     # Raw newlines are plain HTML whitespace; only <br> and block ends break lines.
@@ -314,7 +361,11 @@ class EpubBookParser(BaseBookParser):
 
     def _document_text(self, soup, inline_notes, break_string, search_and_replaces) -> str:
         """Clean one spine document's text (footnotes, newlines, references, user replaces)."""
-        self._separate_glued_blocks(soup)
+        structure = self.config.newline_mode == "structure"
+        if structure:
+            _mark_structure(soup)
+        else:
+            self._separate_glued_blocks(soup)
         notes = inline_notes.get(id(soup), ())
         protect_notes = bool(notes) and (self.config.remove_endnotes or self.config.remove_reference_numbers)
         if protect_notes:
@@ -333,7 +384,9 @@ class EpubBookParser(BaseBookParser):
         logger.debug(f"Raw text: <{raw[:]}>")
 
         # Replace excessive whitespaces and newline characters based on the mode
-        if self.config.newline_mode == "single":
+        if structure:
+            cleaned_text = _structure_text(raw.strip(), break_string)
+        elif self.config.newline_mode == "single":
             cleaned_text = re.sub(r"[\n]+", break_string, raw.strip())
         elif self.config.newline_mode == "double":
             cleaned_text = re.sub(r"[\n]{2,}", break_string, raw.strip())

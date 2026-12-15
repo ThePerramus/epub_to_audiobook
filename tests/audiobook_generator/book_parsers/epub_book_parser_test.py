@@ -577,5 +577,54 @@ class TestEpubParserRegressions(unittest.TestCase):
 
         self.assertEqual(self.parser.get_book_cover(), CoverImage(b"art", "image/png"))
 
+
+
+class TestStructureParagraphs(unittest.TestCase):
+    """newline_mode "structure": paragraphs and titles come from the HTML, not from blank lines."""
+
+    @staticmethod
+    def convert(html, break_string=" @BRK#"):
+        from bs4 import BeautifulSoup
+
+        from audiobook_generator.book_parsers.epub_book_parser import _mark_structure, _structure_text
+
+        soup = BeautifulSoup(f"<html><body>{html}</body></html>", "html.parser")
+        _mark_structure(soup)
+        return _structure_text(soup.get_text().strip(), break_string)
+
+    def test_title_page_lines_and_heading_get_pauses(self):
+        text = self.convert(
+            "<p>EL VIAJERO DE LA ETERNIDAD</p>\n<p>Jorge Claudio Morhain</p>\n<p> </p>"
+            "<h1>PRÓLOGO</h1>\n\t<p>Esta adaptación surgió de la amistad hecha en Cañuelas, hace muchos años atrás.</p>")
+        self.assertEqual(text, "EL VIAJERO DE LA ETERNIDAD. @BRK#Jorge Claudio Morhain. @BRK#PRÓLOGO. @BRK#"
+                               "Esta adaptación surgió de la amistad hecha en Cañuelas, hace muchos años atrás.")
+
+    def test_paragraphs_end_sentences_without_pauses(self):
+        long = "Un párrafo largo que no termina con puntuación porque el libro está mal editado"
+        text = self.convert(f"<p>{long}</p>\n<p>Otro párrafo.</p><p>«¿Pregunta?»</p><p>Sigue...</p>")
+        self.assertEqual(text, f"{long}. Otro párrafo. «¿Pregunta?» Sigue...")
+
+    def test_closing_quotes_keep_the_period_outside(self):
+        self.assertEqual(self.convert("<p>Dijo «basta»</p><p>Fin.</p>"), "Dijo «basta». @BRK#Fin.")
+
+    def test_line_breaks_inside_a_paragraph(self):
+        verse = "segundo verso que es un poco más largo que el primero, y sigue"
+        self.assertEqual(self.convert(f"<p>Primer verso<br/>{verse}</p>"), f"Primer verso. {verse}.")
+
+    def test_numbered_chapter_heading_is_separated(self):
+        text = self.convert("<h2>3</h2><p>Era una noche oscura y tormentosa, como tantas otras en el puerto.</p>")
+        self.assertEqual(text, "3. @BRK#Era una noche oscura y tormentosa, como tantas otras en el puerto.")
+
+    def test_toc_markers_stay_outside_the_punctuation(self):
+        from audiobook_generator.book_parsers.epub_book_parser import _toc_marker
+
+        marker = _toc_marker(1)
+        text = self.convert(f"<p>Primera parte sin punto</p>{marker}<h1>Capítulo uno</h1><p>Texto del capítulo.</p>")
+        self.assertIn("Primera parte sin punto.", text)
+        self.assertIn("Capítulo uno.", text)
+        self.assertNotIn("@BRK#.", text)
+        self.assertNotIn(f"{marker}.", text)
+
+
 if __name__ == '__main__':
     unittest.main()

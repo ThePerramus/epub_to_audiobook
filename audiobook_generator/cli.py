@@ -47,9 +47,9 @@ def handle_args():
     )
     parser.add_argument(
         "--newline_mode",
-        choices=["single", "double", "none"],
+        choices=["single", "double", "none", "structure"],
         default="double",
-        help="Choose the mode of detecting new paragraphs: 'single', 'double', or 'none'. 'single' means a single newline character, while 'double' means two consecutive newline characters. 'none' means all newline characters will be replace with blank so paragraphs will not be detected. (default: double, works for most ebooks but will detect less paragraphs for some ebooks)",
+        help="Choose the mode of detecting new paragraphs: 'single', 'double', or 'none'. 'single' means a single newline character, while 'double' means two consecutive newline characters. 'none' means all newline characters will be replace with blank so paragraphs will not be detected. 'structure' ignores newlines and uses the HTML instead: every paragraph ends a sentence, and titles (headings, short lines without final punctuation) get a pause. (default: double, works for most ebooks but will detect less paragraphs for some ebooks)",
     )
     parser.add_argument(
         "--title_mode",

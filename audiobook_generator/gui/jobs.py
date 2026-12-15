@@ -32,7 +32,7 @@ _COVER_FILE = re.compile(r"^cover\.(jpg|jpeg|png|gif|webp)$", re.IGNORECASE)
 _DEFAULTS = dict(
     preview=False, output_text=False, output_m4b=False, keep_chapter_files=False, log="INFO",
     no_prompt=True, skip_existing=False, worker_count=1, use_pydub_merge=False,
-    title_mode="auto", chapter_mode="auto", newline_mode="double", chapter_start=1, chapter_end=-1,
+    title_mode="auto", chapter_mode="auto", newline_mode="structure", chapter_start=1, chapter_end=-1,
     remove_endnotes=False, remove_reference_numbers=False, remove_urls=False, footnote_mode="keep",
     zh_convert="none", search_and_replace_file="", tts="edge", language="es-AR",
     voice_name="es-AR-ElenaNeural", output_format=EDGE_OUTPUT_FORMAT, model_name=None,
@@ -151,6 +151,7 @@ def _file_digest(path: str) -> Optional[str]:
 def _job_signature(request: JobRequest) -> dict:
     """Settings that change the chapter audio; resuming is only safe when they match."""
     return {"voice": asdict(request.voice), "text": asdict(request.text),
+            "paragraphs": _DEFAULTS["newline_mode"],
             "replacements": _file_digest(request.text.search_and_replace_file),
             "chapter_mode": request.chapter_mode, "m4b": request.output_m4b}
 
@@ -158,27 +159,57 @@ def _job_signature(request: JobRequest) -> dict:
 PREVIEW_MAX_CHARS = 220
 
 
+PREVIEW_PAUSE = "\n"  # where the sample pauses, as the audiobook does (titles, sections)
+
+
 def preview_text(text: str, limit: int = PREVIEW_MAX_CHARS) -> str:
-    """A short, clean sample of book text to try a voice: whole sentences when possible."""
-    text = re.sub(r"\s+", " ", text.replace("@BRK#", " ")).strip()
+    """A short, clean sample of book text to try a voice: whole sentences when possible.
+    Pauses of the book text are kept as line breaks."""
+    text = re.sub(r"[^\S\n]+", " ", text.replace("@BRK#", PREVIEW_PAUSE))
+    text = re.sub(r"\s*\n\s*", PREVIEW_PAUSE, text).strip()
     if len(text) <= limit:
         return text
     cut = text[:limit]
-    end = max(cut.rfind(mark) for mark in (". ", "? ", "! ", "; "))
+    end = max(cut.rfind(mark) for mark in (". ", "? ", "! ", "; ", ".\n", "?\n", "!\n"))
     if end >= limit // 3:
         return cut[: end + 1]
     space = cut.rfind(" ")
     return (cut[:space] if space > 0 else cut) + "…"
 
 
-def synthesize_preview(text: str, voice: VoiceSettings, mp3_path: str) -> None:
-    """Speak a short sample with Edge TTS into an MP3 file (blocking; run it in a thread)."""
-    import edge_tts
+def synthesize_preview(text: str, voice: VoiceSettings, wav_path: str) -> int:
+    """Speak a short sample with Edge TTS into a WAV file, with the audiobook's pauses at its
+    line breaks. Blocking (run it in a thread). Returns the duration in milliseconds."""
+    import wave
 
-    edge_tts.Communicate(
-        text, voice.voice, rate=f"{int(voice.rate):+d}%", volume=f"{int(voice.volume):+d}%",
-        pitch=f"{int(voice.pitch):+d}Hz",
-    ).save_sync(mp3_path)
+    import edge_tts
+    from pydub import AudioSegment
+
+    from audiobook_generator.utils.ffmpeg_tools import decode_audio
+
+    parts = [part.strip() for part in text.split(PREVIEW_PAUSE) if any(ch.isalnum() for ch in part)]
+    audio = None
+    for part in parts:
+        mp3 = b"".join(
+            chunk["data"] for chunk in edge_tts.Communicate(
+                part, voice.voice, rate=f"{int(voice.rate):+d}%", volume=f"{int(voice.volume):+d}%",
+                pitch=f"{int(voice.pitch):+d}Hz",
+            ).stream_sync() if chunk["type"] == "audio")
+        if not mp3:
+            raise RuntimeError("Edge TTS no devolvió audio")
+        spoken = decode_audio(mp3, "mp3")
+        if audio is None:
+            audio = spoken
+        else:
+            audio += AudioSegment.silent(int(voice.break_ms), frame_rate=spoken.frame_rate) + spoken
+    if audio is None:
+        raise ValueError("No hay texto para leer")
+    with wave.open(wav_path, "wb") as output:
+        output.setnchannels(audio.channels)
+        output.setsampwidth(audio.sample_width)
+        output.setframerate(audio.frame_rate)
+        output.writeframes(audio.raw_data)
+    return len(audio)
 
 
 def check_writable(folder: Path) -> None:

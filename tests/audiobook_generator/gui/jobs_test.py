@@ -53,7 +53,7 @@ class TestHelpers(unittest.TestCase):
         self.assertFalse(default.remove_urls)
 
     def test_preview_text(self):
-        self.assertEqual(jobs.preview_text("  Hola @BRK#   mundo.  "), "Hola mundo.")
+        self.assertEqual(jobs.preview_text("  PRÓLOGO. @BRK#   Hola  mundo.  "), "PRÓLOGO.\nHola mundo.")
         sentence = "Primera frase con varias palabras. " * 10
         sample = jobs.preview_text(sentence)
         self.assertTrue(sample.endswith("palabras."))
