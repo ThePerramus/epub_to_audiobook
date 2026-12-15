@@ -83,6 +83,7 @@ class TestRunner(unittest.TestCase):
         self.assertIn((0.98, "Armando el M4B…"), progress)
         fractions = [fraction for fraction, _ in progress]
         self.assertEqual(fractions, sorted(fractions))
+        self.assertGreaterEqual(fractions[0], 0.01)  # Calibre shows 0 % as "Unavailable"
         self.assertTrue(any("log line" in line for line in logs))
         self.assertTrue(any("Capítulo 1 de 2: Uno" in line for line in logs))
 
@@ -117,6 +118,28 @@ class TestPluginPackage(unittest.TestCase):
                 names = set(archive.namelist())
         self.assertTrue({"__init__.py", "ui.py", "config.py", "runner.py", "images/icon.png",
                          "plugin-import-name-epub_a_audiolibro.txt"} <= names)
+
+
+class TestChunkProgress(unittest.TestCase):
+    def test_chunk_log_lines_become_progress_inside_the_chapter(self):
+        import logging
+
+        from audiobook_generator.gui.batch import ChunkProgress
+
+        messages = queue.Queue()
+        handler = ChunkProgress(messages)
+        log = logging.getLogger("audiobook_generator.tts_providers.test")
+        log.setLevel(logging.INFO)
+        log.addHandler(handler)
+        try:
+            log.info("Processing chapter-3_Un título_con_guiones_chunk_1_of_3, length=3000")
+            log.info("Processing chapter-3_Un título_con_guiones_chunk_2_of_3, length=2900")
+            log.info("Processing chapter-3_Un título_con_guiones_chunk_3_of_3, length=500")
+            log.info("Otro mensaje cualquiera")
+        finally:
+            log.removeHandler(handler)
+        got = [messages.get_nowait() for _ in range(messages.qsize())]
+        self.assertEqual(got, [("chunk", (3, 1, 3, 0)), ("chunk", (3, 2, 3, 3000)), ("chunk", (3, 3, 3, 5900))])
 
 
 class TestBatchMetadata(unittest.TestCase):

@@ -25,8 +25,11 @@ def _describe(message, count_hint):
     event = message.get("event")
     if event == "inspected":
         return f"{message.get('chapters', '?')} capítulos"
-    if event == "chapter_started":
-        return f"Capítulo {message.get('finished', 0) + 1} de {message.get('count', count_hint)}: {message.get('title') or ''}"
+    if event in ("chapter_started", "chunk"):
+        text = f"Capítulo {message.get('finished', 0) + 1} de {message.get('count', count_hint)}: {message.get('title') or ''}"
+        if event == "chunk" and (message.get("parts") or 1) > 1:
+            text += f" (parte {message.get('part')} de {message.get('parts')})"
+        return text
     if event == "chapter_skipped":
         return f"Capítulo {message.get('finished')} de {message.get('count')} ya estaba hecho"
     if event == "packaging":
@@ -112,9 +115,10 @@ def run_conversion(batch_exe, epub_path, output_dir=None, metadata_path=None, ab
         if description:
             log(description)
             if notifications is not None:
-                # Leave the last few percent for packaging the M4B.
-                notifications.put((min(0.97, float(progress) * 0.97) if event != "packaging" else 0.98,
-                                   description))
+                # Leave the last few percent for packaging the M4B, and never report exactly 0:
+                # Calibre shows 0 % as "Unavailable".
+                fraction = 0.98 if event == "packaging" else min(0.97, max(0.01, float(progress) * 0.97))
+                notifications.put((fraction, description))
     process.wait()
     finished.set()  # stops the watcher thread
 

@@ -15,6 +15,7 @@ Exit codes: 0 done, 1 failed, 2 cancelled, 3 bad arguments or unreadable book.
 import argparse
 import json
 import logging
+import re
 import sys
 import threading
 from pathlib import Path
@@ -62,6 +63,33 @@ def read_metadata(path: Optional[str]) -> MetadataOverride:
     )
 
 
+class ChunkProgress(logging.Handler):
+    """Progress inside a chapter. The TTS providers log each text chunk as they start it
+    ("Processing chapter-3_<title>_chunk_2_of_5, length=2987"); this turns those lines into
+    ("chunk", (chapter, part, parts, characters done in the chapter)) messages on the job's queue,
+    so long chapters do not leave the progress standing still for minutes."""
+
+    PATTERN = re.compile(r"^Processing chapter-(\d+)_.*_chunk_(\d+)_of_(\d+), length=(\d+)$", re.S)
+
+    def __init__(self, messages):
+        super().__init__(logging.INFO)
+        self.messages = messages
+        self.position = {}  # chapter -> (characters before the current chunk, current chunk length)
+
+    def emit(self, record):
+        try:
+            match = self.PATTERN.match(record.getMessage())
+        except Exception:
+            return
+        if not match:
+            return
+        chapter, part, parts, length = (int(value) for value in match.groups())
+        before, previous = self.position.get(chapter, (0, 0))
+        done = before + previous if part > 1 else 0
+        self.position[chapter] = (done, length)
+        self.messages.put(("chunk", (chapter, part, parts, done)))
+
+
 def _listen_for_cancel(job: ConversionJob) -> None:
     def listen():
         try:
@@ -91,6 +119,7 @@ def run(epub: str, output_dir: Optional[str], metadata: MetadataOverride) -> int
         emit("error", message=f"No se pudo leer el libro: {error}")
         return EXIT_BAD_INPUT
     chars = {chapter.idx: chapter.char_count for chapter in inspection.chapters}
+    titles = {chapter.idx: chapter.title for chapter in inspection.chapters}
     total = max(1, sum(chars.values()))
     emit("inspected", title=inspection.book_title, author=inspection.book_author,
          chapters=len(inspection.chapters), characters=total,
@@ -110,22 +139,44 @@ def run(epub: str, output_dir: Optional[str], metadata: MetadataOverride) -> int
     )
     job = ConversionJob(request, inspection.book_title, inspection.book_author, service_factory=make_service)
     _listen_for_cancel(job)
-    job.start()
+    chunks = ChunkProgress(job.messages)
+    providers_log = logging.getLogger("audiobook_generator.tts_providers")
+    providers_log.addHandler(chunks)
+    try:
+        return _report(job, request, chars, total, titles)
+    finally:
+        providers_log.removeHandler(chunks)
 
+
+def _report(job: ConversionJob, request: JobRequest, chars: dict, total: int, titles: dict) -> int:
+    """Relay the job's progress as JSON lines until it ends; returns the exit code."""
+    job.start()
     done_chars = finished = 0
+    in_chapter = {}  # chapter -> characters done so far inside it (chapters being made now)
+
+    def progress():
+        return round(min(1.0, (done_chars + sum(in_chapter.values())) / total), 4)
+
     while True:
         kind, payload = job.messages.get()
-        if kind == "event":
+        if kind == "chunk":
+            chapter, part, parts, done = payload
+            if chapter in in_chapter:
+                in_chapter[chapter] = min(done, chars.get(chapter, done))
+                emit("chunk", index=chapter, title=titles.get(chapter), part=part, parts=parts,
+                     finished=finished, count=len(chars), progress=progress())
+        elif kind == "event":
             event = payload
             if event.event_type == "chapter_started":
+                in_chapter[event.chapter_idx] = 0
                 emit("chapter_started", index=event.chapter_idx, title=event.chapter_title,
-                     finished=finished, count=len(chars), progress=round(done_chars / total, 4))
+                     finished=finished, count=len(chars), progress=progress())
             elif event.event_type in ("chapter_completed", "chapter_skipped", "chapter_failed"):
+                in_chapter.pop(event.chapter_idx, None)
                 done_chars += chars.get(event.chapter_idx, 0)
                 finished += 1
                 emit(event.event_type, index=event.chapter_idx, title=event.chapter_title,
-                     finished=finished, count=len(chars), progress=round(done_chars / total, 4),
-                     error=event.error)
+                     finished=finished, count=len(chars), progress=progress(), error=event.error)
                 if finished == len(chars) and request.output_m4b:
                     emit("packaging")
         elif kind == "error":
