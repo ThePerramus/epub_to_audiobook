@@ -35,6 +35,10 @@ class BaseBookParser:  # Base interface for books parsers
         """Return the book description as plain text, or None if unknown."""
         return None
 
+    def get_book_genre(self) -> Optional[str]:
+        """Return the genre for the audiobook tags, or None for the default ("Audiobook")."""
+        return None
+
     def get_book_cover(self) -> Optional[CoverImage]:
         """Return a CoverImage, or None if no cover is found."""
         raise NotImplementedError

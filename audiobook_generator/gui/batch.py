@@ -1,0 +1,174 @@
+"""Convert one book without a window, for other programs (such as the Calibre plugin).
+
+    epub-to-audiobook-batch BOOK.epub [--output-dir DIR] [--metadata META.json]
+
+Voice and text options are the desktop app's saved preferences. Progress is written to
+stdout as one JSON object per line; logs go to stderr. Writing "cancel" to stdin stops the
+conversion at the next chunk (chapters already made are kept and reused on the next run).
+
+META.json may hold: title, authors (list), year, comments (HTML or text), tags (list),
+cover (path of an image file). Given fields replace the book's own metadata.
+
+Exit codes: 0 done, 1 failed, 2 cancelled, 3 bad arguments or unreadable book.
+"""
+
+import argparse
+import json
+import logging
+import sys
+import threading
+from pathlib import Path
+from typing import Optional
+
+from audiobook_generator.book_parsers.epub_book_parser import html_to_text
+from audiobook_generator.book_parsers.metadata_override import MetadataOverride, parser_factory_with
+from audiobook_generator.core.conversion_service import ConversionService
+from audiobook_generator.gui.jobs import ConversionJob, JobRequest, build_config, check_writable, estimate_seconds
+from audiobook_generator.gui.settings import default_output_dir, load_settings
+from audiobook_generator.utils.ffmpeg_tools import hide_subprocess_windows
+
+EXIT_DONE, EXIT_FAILED, EXIT_CANCELLED, EXIT_BAD_INPUT = 0, 1, 2, 3
+
+logger = logging.getLogger("epub_to_audiobook.batch")
+
+
+def emit(event: str, **fields) -> None:
+    """One progress message: a JSON object on its own line (ASCII, so any console encoding works)."""
+    sys.stdout.write(json.dumps({"event": event, **fields}) + "\n")
+    sys.stdout.flush()
+
+
+def read_metadata(path: Optional[str]) -> MetadataOverride:
+    if not path:
+        return MetadataOverride()
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+
+    def text(key) -> Optional[str]:
+        value = data.get(key)
+        return str(value).strip() or None if value not in (None, "") else None
+
+    authors = data.get("authors") or []
+    tags = data.get("tags") or []
+    comments = text("comments")
+    year = text("year")
+    return MetadataOverride(
+        title=text("title"),
+        author=" & ".join(str(author).strip() for author in authors if str(author).strip()) or None,
+        year=year[:4] if year and year[:4].isdigit() else None,
+        description=html_to_text(comments) if comments else None,
+        genre=", ".join(str(tag).strip() for tag in tags if str(tag).strip()) or None,
+        cover_path=text("cover"),
+    )
+
+
+def _listen_for_cancel(job: ConversionJob) -> None:
+    def listen():
+        try:
+            for line in sys.stdin:
+                if line.strip().lower() == "cancel":
+                    job.cancel()
+                    return
+        except (OSError, ValueError):
+            pass  # no usable stdin: cancelling is then only possible by ending the process
+
+    threading.Thread(target=listen, daemon=True, name="cancel-listener").start()
+
+
+def run(epub: str, output_dir: Optional[str], metadata: MetadataOverride) -> int:
+    settings = load_settings()
+    output = Path(output_dir or settings.output_dir or default_output_dir())
+    factory = parser_factory_with(metadata)
+
+    def make_service():
+        return ConversionService(book_parser_factory=factory)
+
+    try:
+        inspection = make_service().inspect_book(build_config(
+            epub, voice=settings.voice, chapter_mode=settings.chapter_mode, text=settings.text))
+    except Exception as error:
+        logger.exception("Could not read %s", epub)
+        emit("error", message=f"No se pudo leer el libro: {error}")
+        return EXIT_BAD_INPUT
+    chars = {chapter.idx: chapter.char_count for chapter in inspection.chapters}
+    total = max(1, sum(chars.values()))
+    emit("inspected", title=inspection.book_title, author=inspection.book_author,
+         chapters=len(inspection.chapters), characters=total,
+         audio_seconds=round(estimate_seconds(total, settings.voice.rate)))
+
+    try:
+        check_writable(output)
+    except OSError as error:
+        emit("error", message=f"No se puede guardar en {output}: {error.strerror or error}",
+             folder_blocked=True)
+        return EXIT_FAILED
+
+    request = JobRequest(
+        epub_path=epub, output_dir=str(output), voice=settings.voice, text=settings.text,
+        output_m4b=settings.output_m4b, chapter_mode=settings.chapter_mode,
+        worker_count=settings.worker_count,
+    )
+    job = ConversionJob(request, inspection.book_title, inspection.book_author, service_factory=make_service)
+    _listen_for_cancel(job)
+    job.start()
+
+    done_chars = finished = 0
+    while True:
+        kind, payload = job.messages.get()
+        if kind == "event":
+            event = payload
+            if event.event_type == "chapter_started":
+                emit("chapter_started", index=event.chapter_idx, title=event.chapter_title,
+                     finished=finished, count=len(chars), progress=round(done_chars / total, 4))
+            elif event.event_type in ("chapter_completed", "chapter_skipped", "chapter_failed"):
+                done_chars += chars.get(event.chapter_idx, 0)
+                finished += 1
+                emit(event.event_type, index=event.chapter_idx, title=event.chapter_title,
+                     finished=finished, count=len(chars), progress=round(done_chars / total, 4),
+                     error=event.error)
+                if finished == len(chars) and request.output_m4b:
+                    emit("packaging")
+        elif kind == "error":
+            emit("error", message=str(payload))
+            return EXIT_FAILED
+        elif kind == "done":
+            result, delivered = payload
+            if result.cancelled:
+                emit("cancelled")
+                return EXIT_CANCELLED
+            if delivered is None:
+                failed = [idx for idx, _ in result.failed_chapters]
+                message = (f"Fallaron los capítulos {', '.join(map(str, failed))}" if failed
+                           else result.error or "La conversión no terminó")
+                emit("error", message=message, failed_chapters=failed)
+                return EXIT_FAILED
+            emit("done", path=str(delivered))
+            return EXIT_DONE
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="epub-to-audiobook-batch", description=__doc__.split("\n\n")[0])
+    parser.add_argument("epub")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--metadata", help="JSON file with metadata that replaces the book's own")
+    args = parser.parse_args(argv)
+
+    hide_subprocess_windows()
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    if not Path(args.epub).is_file():
+        emit("error", message=f"No existe el archivo: {args.epub}")
+        return EXIT_BAD_INPUT
+    try:
+        metadata = read_metadata(args.metadata)
+    except (OSError, ValueError) as error:
+        emit("error", message=f"Metadatos inválidos: {error}")
+        return EXIT_BAD_INPUT
+    return run(args.epub, args.output_dir, metadata)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -36,7 +36,7 @@ from audiobook_generator.gui.jobs import (
     voice_label,
 )
 from audiobook_generator.gui.dropfiles import enable_file_drop
-from audiobook_generator.gui.settings import GuiSettings, load_settings, save_settings
+from audiobook_generator.gui.settings import GuiSettings, default_output_dir, load_settings, save_settings
 from audiobook_generator.tts_providers.edge_tts_provider import (
     get_edge_tts_supported_language,
     get_edge_tts_supported_voices,
@@ -62,10 +62,6 @@ SAMPLE_PHRASES = {
 }
 
 logger = logging.getLogger(__name__)
-
-
-def default_output_dir() -> str:
-    return str(Path.home() / "Music" / "Audiolibros")
 
 
 def cover_thumbnail_png(data: bytes, height: int = COVER_HEIGHT) -> Optional[bytes]:

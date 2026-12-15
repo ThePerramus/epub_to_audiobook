@@ -37,6 +37,7 @@ dev = ["ruff>=0.15.0", "pytest>=8.0.0"]
 [project.scripts]
 epub-to-audiobook = "audiobook_generator.cli:main"
 epub-to-audiobook-ui = "audiobook_generator.ui.cli:main"
+epub-to-audiobook-batch = "audiobook_generator.gui.batch:main"
 
 [project.gui-scripts]
 epub-to-audiobook-gui = "audiobook_generator.gui.app:main"

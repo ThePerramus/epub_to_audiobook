@@ -23,6 +23,7 @@ class TestPackaging(unittest.TestCase):
             {
                 "epub-to-audiobook": "audiobook_generator.cli:main",
                 "epub-to-audiobook-ui": "audiobook_generator.ui.cli:main",
+                "epub-to-audiobook-batch": "audiobook_generator.gui.batch:main",
             },
         )
         self.assertEqual(project["gui-scripts"], {"epub-to-audiobook-gui": "audiobook_generator.gui.app:main"})

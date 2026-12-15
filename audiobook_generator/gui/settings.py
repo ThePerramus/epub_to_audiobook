@@ -14,6 +14,10 @@ def settings_path() -> Path:
     return Path(base) / "epub-to-audiobook" / "gui.json"
 
 
+def default_output_dir() -> str:
+    return str(Path.home() / "Music" / "Audiolibros")
+
+
 @dataclass
 class GuiSettings:
     voice: VoiceSettings = field(default_factory=VoiceSettings)

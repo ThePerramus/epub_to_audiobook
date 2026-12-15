@@ -193,6 +193,18 @@ The M4B is saved as `Author - Title.m4b` in the chosen folder. Chapter audio is 
 
 The result is the folder `dist\EPUB a Audiolibro\` (about 140 MB, most of it FFmpeg): copy it anywhere and run `EPUB a Audiolibro.exe`. Python and FFmpeg do not need to be installed on the target machine; only `ffmpeg.exe` is bundled (ffprobe is not needed). Use a static FFmpeg build such as the gyan.dev "essentials" one; note that it is GPL-licensed, so a copy you distribute must follow its terms. `packaging/make_icon.py` redraws the icon (needs Pillow).
 
+### Calibre plugin
+
+`python packaging/build_calibre_plugin.py` creates `dist/EPUB a Audiolibro - plugin Calibre.zip`. Install it in Calibre with *Preferences → Plugins → Load plugin from file*, then point its settings to `EPUB a Audiolibro.exe`. Select books and click **Audiolibro**: each one is converted in the background as a Calibre job (one at a time; progress and cancel in the Jobs panel), using Calibre's metadata (title, authors, year, comments, tags as genre, cover). Audiobooks are saved to a folder outside the library; the library is not modified. Voice and options are the desktop app's preferences ("Voz y opciones…" in the plugin menu opens it).
+
+The plugin runs `epub-to-audiobook-batch.exe` (built next to the app), which can also be used on its own:
+
+```
+epub-to-audiobook-batch BOOK.epub [--output-dir DIR] [--metadata META.json]
+```
+
+It prints its progress as JSON lines and stops cleanly when it reads `cancel` on stdin.
+
 ## Usage
 
 To convert an EPUB ebook to an audiobook, run the following command, specifying the TTS provider of your choice with the `--tts` option:

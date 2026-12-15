@@ -67,6 +67,7 @@ class BookInspection:
     is_free: bool
     book_year: Optional[str] = None
     book_description: Optional[str] = None
+    book_genre: Optional[str] = None
 
 
 def _narrator_name(config: GeneralConfig) -> Optional[str]:
@@ -96,7 +97,7 @@ def m4b_extra_tags(config: GeneralConfig, inspection: "BookInspection") -> dict[
     """Audiobook tags written to the M4B in addition to title, artist and album."""
     tags = {
         "album_artist": inspection.book_author,
-        "genre": "Audiobook",
+        "genre": inspection.book_genre or "Audiobook",
         "media_type": "2",  # iTunes 'stik' = Audiobook
         "date": inspection.book_year,
         # Narrator: composer (©wrt) is what most audiobook players read for M4B.
@@ -263,6 +264,7 @@ class ConversionService:
             is_free=provider.is_free(),
             book_year=parser.get_book_year(),
             book_description=parser.get_book_description(),
+            book_genre=parser.get_book_genre() if hasattr(parser, "get_book_genre") else None,
         )
 
     def inspect_book(self, config: GeneralConfig) -> BookInspection:

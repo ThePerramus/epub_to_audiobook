@@ -1,4 +1,6 @@
-# PyInstaller recipe for the desktop app: one folder, no console, FFmpeg bundled.
+# PyInstaller recipe for the desktop app: one folder, FFmpeg bundled. Two programs share it:
+#   "EPUB a Audiolibro.exe"        the window (no console)
+#   "epub-to-audiobook-batch.exe"  converts one book without a window (used by the Calibre plugin)
 # Build with packaging/build_exe.ps1 (or: pyinstaller packaging/epub_a_audiolibro.spec).
 # FFmpeg comes from the ETA_FFMPEG environment variable, or from PATH. ffprobe is not needed.
 
@@ -14,8 +16,7 @@ ffmpeg = os.environ.get("ETA_FFMPEG") or shutil.which("ffmpeg")
 if not ffmpeg or not os.path.isfile(ffmpeg):
     raise SystemExit("FFmpeg not found: set ETA_FFMPEG to the full path of ffmpeg.exe")
 
-a = Analysis(  # noqa: F821
-    [os.path.join(ROOT, "main_gui.py")],
+common = dict(
     pathex=[ROOT],
     # Found at runtime by audiobook_generator.utils.ffmpeg_tools (sys._MEIPASS/ffmpeg).
     binaries=[(ffmpeg, "ffmpeg")],
@@ -36,6 +37,9 @@ a = Analysis(  # noqa: F821
     ],
     noarchive=False,
 )
+a = Analysis([os.path.join(ROOT, "main_gui.py")], **common)  # noqa: F821
+b = Analysis([os.path.join(ROOT, "main_batch.py")], **common)  # noqa: F821
+
 pyz = PYZ(a.pure)  # noqa: F821
 exe = EXE(  # noqa: F821
     pyz,
@@ -47,4 +51,14 @@ exe = EXE(  # noqa: F821
     console=False,
     upx=False,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name=APP_NAME, upx=False)  # noqa: F821
+batch_exe = EXE(  # noqa: F821
+    PYZ(b.pure),  # noqa: F821
+    b.scripts,
+    [],
+    exclude_binaries=True,
+    name="epub-to-audiobook-batch",
+    icon=os.path.join(SPECPATH, "app.ico"),  # noqa: F821
+    console=True,
+    upx=False,
+)
+coll = COLLECT(exe, a.binaries, a.datas, batch_exe, b.binaries, b.datas, name=APP_NAME, upx=False)  # noqa: F821

@@ -135,6 +135,19 @@ def _strip_breaks(text: str, break_string: str) -> str:
     return re.sub(rf"^(?:\s|{token})+|(?:\s|{token})+$", "", text)
 
 
+def html_to_text(html: str) -> Optional[str]:
+    """Book descriptions are often HTML: keep paragraph breaks, drop inline markup."""
+    # Raw newlines are plain HTML whitespace; only <br> and block ends break lines.
+    separator = "\x00"
+    soup = BeautifulSoup(html, "html.parser")
+    for br in soup.find_all("br"):
+        br.replace_with(separator)
+    for block in soup.find_all(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]):
+        block.append(separator)
+    lines = (" ".join(part.split()) for part in soup.get_text().split(separator))
+    return "\n".join(line for line in lines if line) or None
+
+
 class EpubBookParser(BaseBookParser):
     def __init__(self, config: GeneralConfig):
         super().__init__(config)
@@ -174,17 +187,7 @@ class EpubBookParser(BaseBookParser):
         metadata = self.book.get_metadata("DC", "description")
         if not metadata or not metadata[0][0]:
             return None
-        # Descriptions are often HTML; keep paragraph breaks, drop inline markup.
-        # Raw newlines are plain HTML whitespace; only <br> and block ends break lines.
-        separator = "\x00"
-        soup = BeautifulSoup(metadata[0][0], "html.parser")
-        for br in soup.find_all("br"):
-            br.replace_with(separator)
-        for block in soup.find_all(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]):
-            block.append(separator)
-        lines = (" ".join(part.split()) for part in soup.get_text().split(separator))
-        description = "\n".join(line for line in lines if line)
-        return description or None
+        return html_to_text(metadata[0][0])
 
     def get_book_cover(self) -> Optional[CoverImage]:
         """Return a CoverImage, or None if no cover is found."""

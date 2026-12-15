@@ -35,6 +35,7 @@ class TestConversionService(unittest.TestCase):
         self.parser.get_book_cover.return_value = self.cover
         self.parser.get_book_year.return_value = "2019"
         self.parser.get_book_description.return_value = "A short book."
+        self.parser.get_book_genre.return_value = None
         self.parser.get_chapters.return_value = [self.chapters[0], ("Empty", " \n "), *self.chapters[1:]]
         self.metadata_provider = self.make_provider()
         self.worker_provider = self.make_provider()
