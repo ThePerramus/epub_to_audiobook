@@ -31,11 +31,10 @@ def audio_payload(samples: int = 2400, rate: int = 24000) -> dict:
 
 
 class TestGeminiTts(unittest.TestCase):
-    def test_prompt_has_notes_then_transcript(self):
-        prompt = gemini_tts.build_prompt("  Capítulo uno\nEra de noche.  ", "Tono cálido.")
-        self.assertTrue(prompt.startswith("# AUDIO PROFILE:"))
-        self.assertIn("### DIRECTOR'S NOTES\nTono cálido.\n", prompt)
-        self.assertTrue(prompt.endswith("\n#### TRANSCRIPT\nCapítulo uno\nEra de noche.\n"))
+    def test_prompt_is_one_style_line_then_the_text(self):
+        prompt = gemini_tts.build_prompt("  Capítulo uno\nEra de noche.  ", "Tono cálido,\n ritmo lento.")
+        self.assertEqual(prompt, "Say the following text in this style (Tono cálido, ritmo lento):\n"
+                                 "Capítulo uno\nEra de noche.")
         self.assertIn(gemini_tts.DEFAULT_NOTES, gemini_tts.build_prompt("Hola", "  "))
 
     def test_synthesize_sends_voice_and_decodes_audio(self):

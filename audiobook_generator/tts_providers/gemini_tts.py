@@ -36,22 +36,20 @@ VOICES = {
 DEFAULT_VOICE = "Sulafat"
 
 # Style presets for the notes box (the user can edit the text freely).
+# Kept short: the notes go in one line before the text, and long ones risk being read aloud.
 STYLE_PRESETS = {
     "Narrador de audiolibro": (
-        "Narrador profesional de audiolibros. Tono cálido y sereno, dicción clara. Ritmo pausado y "
-        "parejo, con pausas naturales entre frases y una pausa más larga después de cada título. "
-        "Español latinoamericano neutro."),
+        "narrador de audiolibros, tono cálido y sereno, ritmo pausado, pausa después de cada título, "
+        "español latinoamericano neutro"),
     "Rioplatense": (
-        "Narrador de audiolibros de Buenos Aires: acento rioplatense natural (la 'll' y la 'y' "
-        "suenan 'sh'), entonación porteña sin exagerar. Tono cálido, ritmo pausado, pausas "
-        "naturales entre frases y después de cada título."),
+        "narrador de audiolibros con acento rioplatense de Buenos Aires, tono cálido, ritmo pausado, "
+        "pausa después de cada título"),
     "Novela": (
-        "Narración de novela, expresiva: matizá las emociones y diferenciá levemente los diálogos de "
-        "la voz del narrador, sin actuar de más. Acompañá la tensión en los momentos de suspenso y "
-        "bajá el ritmo en los pasajes descriptivos. Español latinoamericano neutro."),
+        "narración de novela expresiva pero sin actuar de más, diálogos levemente diferenciados, "
+        "más lento en las descripciones, español latinoamericano neutro"),
     "Ensayo": (
-        "Lectura de ensayo o no ficción: tono reflexivo y didáctico, ritmo moderado, énfasis leve en "
-        "los conceptos clave y pausas claras entre ideas. Español latinoamericano neutro."),
+        "lectura de ensayo, tono reflexivo y didáctico, ritmo moderado, pausas claras entre ideas, "
+        "español latinoamericano neutro"),
 }
 DEFAULT_NOTES = STYLE_PRESETS["Narrador de audiolibro"]
 
@@ -72,19 +70,15 @@ def voice_label(name: str) -> str:
 
 
 def build_prompt(text: str, notes: str) -> str:
-    """A production script in the structure Google documents for Gemini speech: profile, scene and
-    director's notes steer the voice; only the text under TRANSCRIPT is spoken.
+    """One line asking for the style, then the text: 'Say the following text in this style (…):'.
 
-    The headers stay in English, as in Google's examples: in plain Spanish prose the model took the
-    notes for text to read."""
-    notes = (notes or "").strip() or DEFAULT_NOTES
-    return ("# AUDIO PROFILE: Audiobook narrator\n"
-            "## THE SCENE: A quiet recording studio. A book is being recorded as an audiobook; "
-            "the narrator reads the transcript exactly as written, and nothing else.\n\n"
-            "### DIRECTOR'S NOTES\n"
-            f"{notes}\n\n"
-            "#### TRANSCRIPT\n"
-            f"{text.strip()}\n")
+    Tried on gemini-3.8-flash-tts (December 2026), whose answers were transcribed to check them:
+    - a production script (profile, scene, director's notes, transcript headers): all read aloud;
+    - notes in systemInstruction: refused ("Developer instruction is not enabled for this model");
+    - one "Say in a … voice:" line: only the text was spoken.
+    So the notes go into that line, on one line, and should stay short."""
+    notes = " ".join((notes or "").split()) or DEFAULT_NOTES
+    return f"Say the following text in this style ({notes.rstrip('.')}):\n{text.strip()}"
 
 
 def _request(path: str, key: str, body: Optional[dict] = None) -> dict:
