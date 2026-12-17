@@ -22,7 +22,10 @@ from typing import Optional
 
 from audiobook_generator.core.conversion_service import BookInspection, ConversionService
 from audiobook_generator.gui.jobs import (
+    GEMINI_PREVIEW_MAX_CHARS,
+    PREVIEW_MAX_CHARS,
     ConversionJob,
+    GeminiSettings,
     JobRequest,
     TextSettings,
     build_config,
@@ -31,11 +34,19 @@ from audiobook_generator.gui.jobs import (
     final_path,
     format_duration,
     preview_text,
+    synthesize_gemini_preview,
     synthesize_preview,
     voice_label,
 )
 from audiobook_generator.gui.dropfiles import enable_file_drop
-from audiobook_generator.gui.settings import GuiSettings, default_output_dir, load_settings, save_settings
+from audiobook_generator.gui.settings import (
+    GuiSettings,
+    default_output_dir,
+    gemini_cache_dir,
+    load_settings,
+    save_settings,
+)
+from audiobook_generator.tts_providers import gemini_tts
 from audiobook_generator.tts_providers.edge_tts_provider import (
     get_edge_tts_supported_language,
     get_edge_tts_supported_voices,
@@ -59,6 +70,11 @@ SAMPLE_PHRASES = {
     "en": "Hello, I'm {name}. This is how your audiobook would sound with my voice.",
     "pt": "Olá, eu sou {name}. É assim que o seu audiolivro soaria com a minha voz.",
 }
+
+PREVIEW_LABELS = {"edge": "▶ Escuchar", "gemini": "▶ Escuchar con Gemini"}
+STOP_LABEL = "■ Detener"
+CUSTOM_STYLE = "Personalizado"
+AUTO_MODEL = "Automático"
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +124,7 @@ class App:
         self.temp_dir = tempfile.mkdtemp(prefix="epub-to-audiobook-")
         self.preview_token = 0
         self.preview_busy = False
+        self.playing_engine: Optional[str] = None  # "edge" or "gemini" while a sample plays
 
         handler = QueueLogHandler(self.log_lines)
         logging.getLogger().addHandler(handler)
@@ -208,7 +225,8 @@ class App:
         self.rate_scale.grid(row=0, column=4)
         self.rate_label = ttk.Label(voice, width=6, anchor="e")
         self.rate_label.grid(row=0, column=5, padx=(6, 0))
-        self.preview_button = ttk.Button(voice, text="▶ Escuchar", width=11, command=self.toggle_preview)
+        self.preview_button = ttk.Button(voice, text=PREVIEW_LABELS["edge"], width=11,
+                                         command=lambda: self.toggle_preview("edge"))
         if winsound is not None:
             self.preview_button.grid(row=0, column=6, padx=(16, 0))
 
@@ -338,6 +356,88 @@ class App:
                   "regulares). Sirve para corregir pronunciaciones.", style="Muted.TLabel").grid(
             row=5, column=1, columnspan=5, sticky="w")
 
+        self._build_gemini(frame, first_row=6)
+
+    def _build_gemini(self, frame, first_row: int):
+        row = first_row
+        ttk.Separator(frame).grid(row=row, column=0, columnspan=6, sticky="ew", pady=(12, 8))
+        ttk.Label(frame, text="Voces de Gemini").grid(row=row + 1, column=0, sticky="w", padx=(0, 12))
+        ttk.Label(frame, text="Por ahora solo para escuchar muestras: la conversión sigue usando Edge.",
+                  style="Muted.TLabel").grid(row=row + 1, column=1, columnspan=5, sticky="w")
+
+        ttk.Label(frame, text="Clave").grid(row=row + 2, column=0, sticky="w", padx=(0, 12), pady=3)
+        self.gemini_key_var = tk.StringVar()
+        self.gemini_key_entry = ttk.Entry(frame, textvariable=self.gemini_key_var, show="•", width=26)
+        self.gemini_key_entry.grid(row=row + 2, column=1, columnspan=2, sticky="w")
+        ttk.Label(frame, text="Voz Gemini").grid(row=row + 2, column=3, sticky="w", padx=(0, 12))
+        self.gemini_voice_box = ttk.Combobox(frame, state="readonly", width=26,
+                                             values=[gemini_tts.voice_label(name) for name in gemini_tts.VOICES])
+        self.gemini_voice_box.grid(row=row + 2, column=4, columnspan=2, sticky="w")
+
+        ttk.Label(frame, text="Estilo").grid(row=row + 3, column=0, sticky="w", padx=(0, 12), pady=3)
+        self.gemini_style_box = ttk.Combobox(frame, state="readonly", width=24,
+                                             values=[*gemini_tts.STYLE_PRESETS, CUSTOM_STYLE])
+        self.gemini_style_box.grid(row=row + 3, column=1, columnspan=2, sticky="w")
+        self.gemini_style_box.bind("<<ComboboxSelected>>", lambda _: self.on_gemini_style())
+        ttk.Label(frame, text="Modelo").grid(row=row + 3, column=3, sticky="w", padx=(0, 12))
+        self.gemini_model_box = ttk.Combobox(frame, width=26, values=[AUTO_MODEL])
+        self.gemini_model_box.grid(row=row + 3, column=4, columnspan=2, sticky="w")
+        self.gemini_model_box.bind("<Button-1>", lambda _: self.load_gemini_models(), add="+")
+
+        ttk.Label(frame, text="Indicaciones").grid(row=row + 4, column=0, sticky="nw", padx=(0, 12), pady=3)
+        self.gemini_notes = tk.Text(frame, height=3, width=60, wrap="word", font=("Segoe UI", 9), relief="solid",
+                                    borderwidth=1, undo=True)
+        self.gemini_notes.grid(row=row + 4, column=1, columnspan=5, sticky="ew", pady=3)
+        self.gemini_notes.bind("<<Modified>>", self.on_gemini_notes_edit)
+
+        actions = ttk.Frame(frame)
+        actions.grid(row=row + 5, column=1, columnspan=5, sticky="w", pady=(4, 0))
+        self.gemini_button = ttk.Button(actions, text=PREVIEW_LABELS["gemini"], width=22,
+                                        command=lambda: self.toggle_preview("gemini"))
+        if winsound is not None:
+            self.gemini_button.pack(side="left")
+        self.gemini_status_var = tk.StringVar(
+            value="Tono, acento y ritmo se piden con palabras. Cada muestra nueva usa 1 pedido de la cuota diaria.")
+        ttk.Label(actions, textvariable=self.gemini_status_var, style="Muted.TLabel").pack(side="left", padx=(12, 0))
+        self.gemini_models_loaded = False
+
+    def on_gemini_style(self):
+        text = gemini_tts.STYLE_PRESETS.get(self.gemini_style_box.get())
+        if text is not None:
+            self._set_gemini_notes(text)
+
+    def _set_gemini_notes(self, text: str):
+        self.gemini_notes.delete("1.0", "end")
+        self.gemini_notes.insert("1.0", text)
+        self.gemini_notes.edit_modified(False)
+
+    def on_gemini_notes_edit(self, _event=None):
+        if not self.gemini_notes.edit_modified():
+            return
+        self.gemini_notes.edit_modified(False)
+        self._match_gemini_style()
+
+    def _match_gemini_style(self):
+        """Show the preset the notes come from, or 'Personalizado' once edited."""
+        notes = self.gemini_notes.get("1.0", "end").strip()
+        preset = next((name for name, text in gemini_tts.STYLE_PRESETS.items() if text == notes), CUSTOM_STYLE)
+        self.gemini_style_box.set(preset)
+
+    def load_gemini_models(self):
+        """Fill the model list once, from what the key can use (no quota cost)."""
+        key = gemini_tts.api_key(self.gemini_key_var.get())
+        if self.gemini_models_loaded or not key:
+            return
+        self.gemini_models_loaded = True
+
+        def fetch():
+            try:
+                self.tasks.put(("gemini_models", gemini_tts.list_tts_models(key)))
+            except gemini_tts.GeminiError as error:
+                self.tasks.put(("gemini_models_error", error))
+
+        threading.Thread(target=fetch, daemon=True, name="gemini-models").start()
+
     def _apply_settings(self):
         voice = self.settings.voice
         language = voice.language if voice.language in self.language_box["values"] else "es-AR"
@@ -360,6 +460,14 @@ class App:
         self.references_var.set(text.remove_reference_numbers)
         self.urls_var.set(text.remove_urls)
         self.replace_var.set(text.search_and_replace_file)
+        gemini = self.settings.gemini
+        self.gemini_key_var.set(gemini.api_key)
+        voice_name = gemini.voice if gemini.voice in gemini_tts.VOICES else gemini_tts.DEFAULT_VOICE
+        self.gemini_voice_box.set(gemini_tts.voice_label(voice_name))
+        self.gemini_model_box.set(gemini.model or AUTO_MODEL)
+        self._set_gemini_notes(gemini.notes or gemini_tts.DEFAULT_NOTES)
+        self.gemini_notes.edit_reset()  # loading the saved notes is not an undo step
+        self._match_gemini_style()
         if self.settings.show_advanced:
             self.toggle_advanced()
 
@@ -379,6 +487,14 @@ class App:
             remove_reference_numbers=bool(self.references_var.get()),
             remove_urls=bool(self.urls_var.get()),
             search_and_replace_file=self.replace_var.get().strip(),
+        )
+        model = self.gemini_model_box.get().strip()
+        notes = self.gemini_notes.get("1.0", "end").strip()
+        self.settings.gemini = GeminiSettings(
+            api_key=self.gemini_key_var.get().strip(),
+            model="" if model in ("", AUTO_MODEL) else model,
+            voice=self.gemini_voice_box.get().split(" (")[0] or gemini_tts.DEFAULT_VOICE,
+            notes="" if notes == gemini_tts.DEFAULT_NOTES else notes,
         )
         self.settings.show_advanced = bool(self.advanced.winfo_ismapped())
         self.settings.output_dir = self.output_var.get().strip()
@@ -439,66 +555,103 @@ class App:
         self.rate_label.configure(text=f"{rate:+d} %")
         self._refresh_durations()
 
-    def _sample_text(self) -> str:
+    def _sample_text(self, limit: int = PREVIEW_MAX_CHARS, name: Optional[str] = None) -> str:
         if self.book:
             focus = self.tree.focus()
             chapters = sorted(self.book.chapters, key=lambda chapter: (str(chapter.idx) != focus,
                                                                        chapter.idx not in self.checked))
             for chapter in chapters:
-                sample = preview_text(chapter.text_preview)
+                sample = preview_text(chapter.text_preview, limit)
                 if len(sample) >= 40:
                     return sample
-        name = self.voice_var.get().split(" (")[0]
+        name = name or self.voice_var.get().split(" (")[0]
         phrase = SAMPLE_PHRASES.get(self.language_var.get().split("-")[0], SAMPLE_PHRASES["en"])
         return phrase.format(name=name)
 
-    def toggle_preview(self):
+    def _preview_button(self, engine: str):
+        return self.gemini_button if engine == "gemini" else self.preview_button
+
+    def toggle_preview(self, engine: str = "edge"):
         if self.preview_busy:
             return
         self.preview_token += 1
-        if self.preview_button.cget("text").startswith("■"):
+        playing = self.playing_engine
+        if playing is not None:
             self.stop_preview()
-            return
-        voice_name = self.selected_voice()
-        if not voice_name:
-            return
+            if playing == engine:
+                return
         self._collect_settings()
-        settings = self.settings.voice
-        text = self._sample_text()
         token = self.preview_token
         wav = os.path.join(self.temp_dir, f"muestra-{token}.wav")
+        if engine == "gemini":
+            gemini = self.settings.gemini
+            if not gemini_tts.api_key(gemini.api_key):
+                messagebox.showinfo(APP_TITLE, "Pegá tu clave de Gemini (Google AI Studio) en «Clave».")
+                self.gemini_key_entry.focus_set()
+                return
+            text = self._sample_text(GEMINI_PREVIEW_MAX_CHARS, name=gemini.voice)
+            self.gemini_status_var.set("Generando… (Gemini puede tardar unos segundos)")
+
+            def synthesize():
+                return synthesize_gemini_preview(text, gemini, wav, gemini_cache_dir())
+        else:
+            if not self.selected_voice():
+                return
+            settings = self.settings.voice
+            text = self._sample_text()
+
+            def synthesize():
+                return synthesize_preview(text, settings, wav), None
+        button = self._preview_button(engine)
         self.preview_busy = True
-        self.preview_button.configure(text="… Generando")
-        self.preview_button.state(["disabled"])
+        button.configure(text="… Generando")
+        button.state(["disabled"])
 
         def make():
             try:
-                duration = synthesize_preview(text, settings, wav)
-                self.tasks.put(("preview", token, wav, duration))
+                duration, model = synthesize()
+                self.tasks.put(("preview", token, wav, duration, engine, model))
             except Exception as error:
                 logger.warning("Voice preview failed: %s", error)
-                self.tasks.put(("preview_error", token, error))
+                self.tasks.put(("preview_error", token, error, engine))
 
         threading.Thread(target=make, daemon=True, name="voice-preview").start()
 
-    def play_preview(self, token: int, wav: str, duration_ms: int):
+    def play_preview(self, token: int, wav: str, duration_ms: int, engine: str, model: Optional[str]):
         self.preview_busy = False
-        self.preview_button.state(["!disabled"])
+        button = self._preview_button(engine)
+        button.state(["!disabled"])
+        if model:
+            self.gemini_status_var.set(f"Modelo: {model} · {format_duration(duration_ms / 1000)}")
         if token != self.preview_token or self.closing:
-            self.preview_button.configure(text="▶ Escuchar")
+            button.configure(text=PREVIEW_LABELS[engine])
             return
         winsound.PlaySound(wav, winsound.SND_FILENAME | winsound.SND_ASYNC)
-        self.preview_button.configure(text="■ Detener")
+        self.playing_engine = engine
+        button.configure(text=STOP_LABEL)
         self.root.after(duration_ms + 300, self._preview_ended, token)
 
     def _preview_ended(self, token: int):
-        if token == self.preview_token:
-            self.preview_button.configure(text="▶ Escuchar")
+        if token == self.preview_token and self.playing_engine:
+            self._preview_button(self.playing_engine).configure(text=PREVIEW_LABELS[self.playing_engine])
+            self.playing_engine = None
+
+    def preview_failed(self, token: int, error: Exception, engine: str):
+        self.preview_busy = False
+        button = self._preview_button(engine)
+        button.state(["!disabled"])
+        button.configure(text=PREVIEW_LABELS[engine])
+        if engine == "gemini":
+            self.gemini_status_var.set("No se pudo generar la muestra.")
+        if token == self.preview_token and not self.closing:
+            messagebox.showerror(APP_TITLE, f"No se pudo generar la muestra de la voz:\n{error}")
 
     def stop_preview(self):
         if winsound is not None:
             winsound.PlaySound(None, 0)
-        self.preview_button.configure(text="▶ Escuchar")
+        if self.playing_engine:
+            self._preview_button(self.playing_engine).configure(text=PREVIEW_LABELS[self.playing_engine])
+        self.playing_engine = None
 
     # ---------------------------------------------------------------- book
     def choose_book(self):
@@ -825,11 +978,14 @@ class App:
             elif task[0] == "preview":
                 self.play_preview(*task[1:])
             elif task[0] == "preview_error":
-                self.preview_busy = False
-                self.preview_button.state(["!disabled"])
-                self.preview_button.configure(text="▶ Escuchar")
-                if task[1] == self.preview_token and not self.closing:
-                    messagebox.showerror(APP_TITLE, f"No se pudo generar la muestra de la voz:\n{task[2]}")
+                self.preview_failed(*task[1:])
+            elif task[0] == "gemini_models":
+                current = self.gemini_model_box.get()
+                self.gemini_model_box["values"] = [AUTO_MODEL, *task[1]]
+                self.gemini_model_box.set(current or AUTO_MODEL)
+            elif task[0] == "gemini_models_error":
+                self.gemini_models_loaded = False
+                self.gemini_status_var.set(str(task[1]).split("\n")[0])
         job = self.job
         if job is not None:
             while not job.messages.empty():

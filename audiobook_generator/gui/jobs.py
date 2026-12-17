@@ -52,6 +52,14 @@ class VoiceSettings:
 
 
 @dataclass
+class GeminiSettings:
+    api_key: str = ""
+    model: str = ""      # empty: the best text-to-speech model the key can use
+    voice: str = "Sulafat"
+    notes: str = ""      # empty: gemini_tts.DEFAULT_NOTES
+
+
+@dataclass
 class TextSettings:
     footnote_mode: str = "keep"          # keep | remove | inline
     remove_endnotes: bool = False
@@ -210,6 +218,50 @@ def synthesize_preview(text: str, voice: VoiceSettings, wav_path: str) -> int:
         output.setframerate(audio.frame_rate)
         output.writeframes(audio.raw_data)
     return len(audio)
+
+
+GEMINI_PREVIEW_MAX_CHARS = 600  # one request whatever the length: a longer sample shows the pace
+
+
+def synthesize_gemini_preview(text: str, gemini: GeminiSettings, wav_path: str,
+                              cache_dir: Optional[Path] = None) -> tuple[int, str]:
+    """Speak a sample with a Gemini voice into a WAV file. Blocking (run it in a thread).
+
+    The free tier allows a handful of requests a day, so each result is kept in cache_dir and the
+    same text, voice, notes and model play from there. Returns (milliseconds, model used)."""
+    import wave
+
+    from audiobook_generator.tts_providers import gemini_tts
+
+    key = gemini_tts.api_key(gemini.api_key)
+    if not key:
+        raise gemini_tts.GeminiError("Falta la clave de Gemini (se obtiene gratis en Google AI Studio).")
+    model = gemini.model
+    if not model:
+        models = gemini_tts.list_tts_models(key)
+        if not models:
+            raise gemini_tts.GeminiError("Esta clave no tiene acceso a ningún modelo de voz de Gemini.")
+        model = models[0]
+    notes = gemini.notes.strip() or gemini_tts.DEFAULT_NOTES
+    digest = hashlib.sha1(json.dumps([model, gemini.voice, notes, text]).encode("utf-8")).hexdigest()
+    cached = cache_dir / f"{digest}.wav" if cache_dir else None
+    if cached and cached.is_file():
+        shutil.copyfile(cached, wav_path)
+    else:
+        speech = gemini_tts.synthesize(text, gemini.voice, notes, model, key)
+        with wave.open(wav_path, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(speech.sample_rate)
+            output.writeframes(speech.pcm)
+        if cached:
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(wav_path, cached)
+            except OSError:
+                pass  # the cache only saves quota
+    with wave.open(wav_path, "rb") as audio:
+        return int(audio.getnframes() * 1000 / audio.getframerate()), model
 
 
 def check_writable(folder: Path) -> None:

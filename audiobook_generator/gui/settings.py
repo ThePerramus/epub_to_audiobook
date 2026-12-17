@@ -6,12 +6,17 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Optional
 
-from audiobook_generator.gui.jobs import TextSettings, VoiceSettings
+from audiobook_generator.gui.jobs import GeminiSettings, TextSettings, VoiceSettings
 
 
 def settings_path() -> Path:
     base = os.environ.get("APPDATA") or os.path.join(Path.home(), ".config")
     return Path(base) / "epub-to-audiobook" / "gui.json"
+
+
+def gemini_cache_dir() -> Path:
+    """Gemini voice samples already paid for with quota (see jobs.synthesize_gemini_preview)."""
+    return settings_path().parent / "muestras-gemini"
 
 
 def default_output_dir() -> str:
@@ -22,6 +27,7 @@ def default_output_dir() -> str:
 class GuiSettings:
     voice: VoiceSettings = field(default_factory=VoiceSettings)
     text: TextSettings = field(default_factory=TextSettings)
+    gemini: GeminiSettings = field(default_factory=GeminiSettings)
     output_dir: str = ""
     output_m4b: bool = True
     chapter_mode: str = "auto"
