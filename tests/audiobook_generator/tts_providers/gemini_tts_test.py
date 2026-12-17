@@ -33,8 +33,9 @@ def audio_payload(samples: int = 2400, rate: int = 24000) -> dict:
 class TestGeminiTts(unittest.TestCase):
     def test_prompt_has_notes_then_transcript(self):
         prompt = gemini_tts.build_prompt("  Capítulo uno\nEra de noche.  ", "Tono cálido.")
-        self.assertTrue(prompt.startswith("### DIRECTOR'S NOTES\nTono cálido.\n"))
-        self.assertTrue(prompt.endswith("### TRANSCRIPT\nCapítulo uno\nEra de noche.\n"))
+        self.assertTrue(prompt.startswith("# AUDIO PROFILE:"))
+        self.assertIn("### DIRECTOR'S NOTES\nTono cálido.\n", prompt)
+        self.assertTrue(prompt.endswith("\n#### TRANSCRIPT\nCapítulo uno\nEra de noche.\n"))
         self.assertIn(gemini_tts.DEFAULT_NOTES, gemini_tts.build_prompt("Hola", "  "))
 
     def test_synthesize_sends_voice_and_decodes_audio(self):
@@ -48,6 +49,21 @@ class TestGeminiTts(unittest.TestCase):
         self.assertEqual(body["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
                          ["voiceName"], "Kore")
         self.assertEqual((len(speech.pcm), speech.sample_rate), (4800, 24000))
+
+    def test_wav_response_keeps_only_the_samples(self):
+        """Gemini may send a whole WAV whose C2PA label follows the samples: it must not be played."""
+        samples = b"\x10\x00\x20\x00" * 300
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(24000)
+            audio.writeframes(samples)
+        label = b"\x00\x00\x1e\x1cjumbc2pa" + b"\xff" * 61  # odd size: chunks are padded to even
+        riff = buffer.getvalue() + b"C2PA" + len(label).to_bytes(4, "little") + label + b"\x00"
+        speech = gemini_tts.decode_audio(riff, "audio/wav")
+        self.assertEqual((speech.pcm, speech.sample_rate, speech.channels, speech.sample_width),
+                         (samples, 24000, 1, 2))
 
     def test_quota_error_is_explained(self):
         error = urllib.error.HTTPError("url", 429, "Too Many Requests", {},

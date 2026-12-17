@@ -71,6 +71,17 @@ SAMPLE_PHRASES = {
     "pt": "Olá, eu sou {name}. É assim que o seu audiolivro soaria com a minha voz.",
 }
 
+# Read by Gemini when no book is open: a stretch of story shows the pace better than a greeting
+# (and a greeting invites the model to improvise one of its own).
+GEMINI_SAMPLE = (
+    "Capítulo uno\n"
+    "La lluvia había empezado poco antes del amanecer, y cuando Elena llegó a la estación el andén "
+    "ya estaba casi vacío. Se sentó en el último banco, junto a la boletería cerrada, y sacó del "
+    "bolsillo la carta que había leído tantas veces. No decía mucho: una dirección, una hora y una "
+    "frase subrayada dos veces. «Si venís, no se lo cuentes a nadie.» A lo lejos sonó el silbato del "
+    "tren. Elena guardó la carta, se levantó despacio y, por primera vez en muchos años, tuvo miedo."
+)
+
 PREVIEW_LABELS = {"edge": "▶ Escuchar", "gemini": "▶ Escuchar con Gemini"}
 STOP_LABEL = "■ Detener"
 CUSTOM_STYLE = "Personalizado"
@@ -555,7 +566,7 @@ class App:
         self.rate_label.configure(text=f"{rate:+d} %")
         self._refresh_durations()
 
-    def _sample_text(self, limit: int = PREVIEW_MAX_CHARS, name: Optional[str] = None) -> str:
+    def _sample_text(self, limit: int = PREVIEW_MAX_CHARS) -> str:
         if self.book:
             focus = self.tree.focus()
             chapters = sorted(self.book.chapters, key=lambda chapter: (str(chapter.idx) != focus,
@@ -564,7 +575,7 @@ class App:
                 sample = preview_text(chapter.text_preview, limit)
                 if len(sample) >= 40:
                     return sample
-        name = name or self.voice_var.get().split(" (")[0]
+        name = self.voice_var.get().split(" (")[0]
         phrase = SAMPLE_PHRASES.get(self.language_var.get().split("-")[0], SAMPLE_PHRASES["en"])
         return phrase.format(name=name)
 
@@ -589,7 +600,7 @@ class App:
                 messagebox.showinfo(APP_TITLE, "Pegá tu clave de Gemini (Google AI Studio) en «Clave».")
                 self.gemini_key_entry.focus_set()
                 return
-            text = self._sample_text(GEMINI_PREVIEW_MAX_CHARS, name=gemini.voice)
+            text = self._sample_text(GEMINI_PREVIEW_MAX_CHARS) if self.book else GEMINI_SAMPLE
             self.gemini_status_var.set("Generando… (Gemini puede tardar unos segundos)")
 
             def synthesize():

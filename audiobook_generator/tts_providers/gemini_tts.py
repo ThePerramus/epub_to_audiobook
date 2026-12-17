@@ -72,12 +72,18 @@ def voice_label(name: str) -> str:
 
 
 def build_prompt(text: str, notes: str) -> str:
-    """Director's notes, then the text to read word for word (the structure Google recommends)."""
+    """A production script in the structure Google documents for Gemini speech: profile, scene and
+    director's notes steer the voice; only the text under TRANSCRIPT is spoken.
+
+    The headers stay in English, as in Google's examples: in plain Spanish prose the model took the
+    notes for text to read."""
     notes = (notes or "").strip() or DEFAULT_NOTES
-    return ("### DIRECTOR'S NOTES\n"
-            f"{notes}\n"
-            "Leé solamente la transcripción, palabra por palabra: no la resumas ni agregues nada.\n\n"
-            "### TRANSCRIPT\n"
+    return ("# AUDIO PROFILE: Audiobook narrator\n"
+            "## THE SCENE: A quiet recording studio. A book is being recorded as an audiobook; "
+            "the narrator reads the transcript exactly as written, and nothing else.\n\n"
+            "### DIRECTOR'S NOTES\n"
+            f"{notes}\n\n"
+            "#### TRANSCRIPT\n"
             f"{text.strip()}\n")
 
 
@@ -135,8 +141,35 @@ def list_tts_models(key: str) -> list[str]:
 
 @dataclass
 class Speech:
-    pcm: bytes          # 16-bit little-endian mono
+    pcm: bytes          # little-endian samples
     sample_rate: int
+    channels: int = 1
+    sample_width: int = 2  # bytes per sample
+
+
+def decode_audio(data: bytes, mime_type: str = "") -> Speech:
+    """The audio Gemini returns: raw 16-bit PCM ('audio/L16;rate=24000'), or a whole WAV file.
+
+    A WAV from Gemini carries, after the samples, a C2PA chunk (a signed "made by AI" label).
+    Only the fmt and data chunks are kept: played as samples, the label is a burst of noise."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        rate = re.search(r"rate=(\d+)", mime_type)
+        return Speech(data, int(rate.group(1)) if rate else DEFAULT_SAMPLE_RATE)
+    fmt, pcm, pos = None, None, 12
+    while pos + 8 <= len(data):
+        chunk, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
+        body = data[pos + 8:pos + 8 + size]
+        if chunk == b"fmt ":
+            fmt = body
+        elif chunk == b"data":
+            pcm = body
+        pos += 8 + size + (size & 1)
+    if fmt is None or pcm is None or len(fmt) < 16 or int.from_bytes(fmt[:2], "little") != 1:
+        raise GeminiError("Gemini devolvió un audio en un formato que no se puede leer.")
+    channels = int.from_bytes(fmt[2:4], "little")
+    rate = int.from_bytes(fmt[4:8], "little")
+    width = int.from_bytes(fmt[14:16], "little") // 8
+    return Speech(pcm[: len(pcm) - len(pcm) % (channels * width)], rate, channels, width)
 
 
 def synthesize(text: str, voice: str, notes: str, model: str, key: str) -> Speech:
@@ -157,5 +190,4 @@ def synthesize(text: str, voice: str, notes: str, model: str, key: str) -> Speec
         reason = (data.get("candidates") or [{}])[0].get("finishReason") or data.get("promptFeedback")
         raise GeminiError(f"Gemini no devolvió audio ({reason or 'sin motivo'}).") from None
     inline = part["inlineData"]
-    rate = re.search(r"rate=(\d+)", inline.get("mimeType", ""))
-    return Speech(base64.b64decode(inline["data"]), int(rate.group(1)) if rate else DEFAULT_SAMPLE_RATE)
+    return decode_audio(base64.b64decode(inline["data"]), inline.get("mimeType", ""))
