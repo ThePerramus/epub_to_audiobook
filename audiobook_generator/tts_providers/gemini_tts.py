@@ -42,8 +42,8 @@ STYLE_PRESETS = {
         "narrador de audiolibros, tono cálido y sereno, ritmo pausado, pausa después de cada título, "
         "español latinoamericano neutro"),
     "Rioplatense": (
-        "narrador de audiolibros con acento rioplatense de Buenos Aires, tono cálido, ritmo pausado, "
-        "pausa después de cada título"),
+        "narrador de audiolibros con un acento rioplatense suave y natural, sin exagerar, tono "
+        "cálido, ritmo pausado, pausa después de cada título"),
     "Novela": (
         "narración de novela expresiva pero sin actuar de más, diálogos levemente diferenciados, "
         "más lento en las descripciones, español latinoamericano neutro"),
