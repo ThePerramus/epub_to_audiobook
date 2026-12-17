@@ -54,6 +54,12 @@ STYLE_PRESETS = {
 DEFAULT_NOTES = STYLE_PRESETS["Narrador de audiolibro"]
 
 
+# Models that speak the style line too (checked by transcribing their samples, December 2026):
+# chosen last by "Automático". gemini-3.1-flash-tts-preview and gemini-2.5-flash-preview-tts
+# follow it and speak only the text.
+READS_NOTES_ALOUD = ("gemini-3.8-",)
+
+
 class GeminiError(Exception):
     """A failure explained for the user (in Spanish)."""
 
@@ -72,11 +78,12 @@ def voice_label(name: str) -> str:
 def build_prompt(text: str, notes: str) -> str:
     """One line asking for the style, then the text: 'Say the following text in this style (…):'.
 
-    Tried on gemini-3.8-flash-tts (December 2026), whose answers were transcribed to check them:
+    Tried in December 2026, transcribing the answers (with timings) to check what was spoken:
     - a production script (profile, scene, director's notes, transcript headers): all read aloud;
     - notes in systemInstruction: refused ("Developer instruction is not enabled for this model");
-    - one "Say in a … voice:" line: only the text was spoken.
-    So the notes go into that line, on one line, and should stay short."""
+    - this one line: gemini-3.1-flash-tts-preview and gemini-2.5-flash-preview-tts speak only the
+      text, and follow the notes (even long Spanish ones); gemini-3.8-flash-tts reads the line
+      aloud too (see READS_NOTES_ALOUD)."""
     notes = " ".join((notes or "").split()) or DEFAULT_NOTES
     return f"Say the following text in this style ({notes.rstrip('.')}):\n{text.strip()}"
 
@@ -128,7 +135,7 @@ def list_tts_models(key: str) -> list[str]:
 
     def rank(name: str):
         version = [int(n) for n in re.findall(r"\d+", name.split("-tts")[0])[:2]]
-        return ("lite" in name, "pro" in name, "preview" in name, [-v for v in version], name)
+        return (name.startswith(READS_NOTES_ALOUD), "lite" in name, "pro" in name, [-v for v in version], name)
 
     return sorted(set(names), key=rank)
 

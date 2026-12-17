@@ -79,6 +79,17 @@ class TestGeminiTts(unittest.TestCase):
             with self.assertRaisesRegex(gemini_tts.GeminiError, "OTHER"):
                 gemini_tts.synthesize("Hola", "Kore", "", "m-tts", "KEY")
 
+    def test_models_that_read_the_style_aloud_come_last(self):
+        payload = {"models": [{"name": f"models/{name}", "supportedGenerationMethods": ["generateContent"]}
+                              for name in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts",
+                                           "gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview",
+                                           "gemini-2.5-pro-preview-tts")]}
+        with patch("urllib.request.urlopen", return_value=respond(payload)):
+            models = gemini_tts.list_tts_models("KEY")
+        self.assertEqual(models, ["gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts",
+                                  "gemini-2.5-pro-preview-tts", "gemini-3.8-flash-tts",
+                                  "gemini-3.8-flash-lite-tts"])
+
     def test_list_tts_models_keeps_tts_and_ranks_flash_first(self):
         payload = {"models": [
             {"name": "models/gemini-3.0-pro-tts", "supportedGenerationMethods": ["generateContent"]},
