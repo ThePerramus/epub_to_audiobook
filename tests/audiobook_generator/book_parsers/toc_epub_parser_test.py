@@ -219,6 +219,35 @@ class TestEpubParserRegressions(unittest.TestCase):
         self.config.chapter_mode = mode
         return [(title, text) for title, text in self.parser.get_chapters(" @BRK#") if text.strip()]
 
+    def test_story_without_headings_takes_the_book_title_and_its_title_page(self):
+        # "Dos botellas negras": TOC with only the cover, no headings, a short title page.
+        self.book.set_title("Dos botellas negras")
+        self.add_chapter("titlepage", "<body><div><svg><image href='cover.jpeg'/></svg></div></body>")
+        self.add_chapter("credits", "<body><div><span>H. P. Lovecraft</span><p>Dos Botellas Negras</p></div></body>")
+        self.add_chapter("story", "<body><div><span>" + "Ninguno de los habitantes cree que mi tío esté muerto. " * 20
+                         + "</span></div></body>")
+        chapters = self.chapter_titles("spine")
+        self.assertEqual([title for title, _ in chapters], ["Dos botellas negras"])
+        self.assertTrue(chapters[0][1].startswith("H. P. Lovecraft"))
+        self.assertIn("Ninguno de los habitantes", chapters[0][1])
+
+    def test_chapters_without_headings_open_with_the_book_title_then_are_numbered(self):
+        self.book.set_title("El libro")
+        for number in (1, 2, 3):
+            self.add_chapter(f"part{number}", "<body><p>" + f"Texto largo de la parte {number}. " * 20 + "</p></body>")
+        self.assertEqual([title for title, _ in self.chapter_titles("spine")], ["El libro", "Capítulo 2", "Capítulo 3"])
+
+    def test_short_first_line_names_a_chapter_without_headings(self):
+        self.config.newline_mode = "structure"
+        for name in ("ADVERTENCIAS", "ARTICULACIONES"):
+            self.add_chapter(name, f"<body><p>{name}</p><p>" + "Texto de la sección. " * 20 + "</p></body>")
+        self.assertEqual([title for title, _ in self.chapter_titles("spine")], ["ADVERTENCIAS", "ARTICULACIONES"])
+
+    def test_structure_marks_stay_out_of_heading_titles(self):
+        self.config.newline_mode = "structure"
+        self.add_chapter("prologo", "<body><h1>PRÓLOGO</h1><p>" + "Texto del prólogo. " * 20 + "</p></body>")
+        self.assertEqual([title for title, _ in self.chapter_titles("spine")], ["PRÓLOGO"])
+
     def test_toc_splits_at_anchors_inside_one_file_and_uses_toc_titles(self):
         self.add_chapter("front", "<body><p>Book Title</p><p>By Someone</p></body>")
         self.add_chapter("body", (
@@ -232,7 +261,10 @@ class TestEpubParserRegressions(unittest.TestCase):
             ("Chapter 1: Arrival", "Book Title By Someone @BRK#One First chapter text that is long enough."),
             ("Chapter 2: Departure", "Two Second chapter text that is long enough."),
         ])
-        self.assertEqual([title for title, _ in self.chapter_titles("spine")], ["Book Title By Someone", "One"])
+        # By file the title page joins the first chapter too, instead of being named by its text.
+        spine = self.chapter_titles("spine")
+        self.assertEqual([title for title, _ in spine], ["One"])
+        self.assertTrue(spine[0][1].startswith("Book Title By Someone"))
 
     def test_toc_resolves_ncx_relative_links_and_nested_sections(self):
         ncx = epub.EpubNcx(file_name="OEBPS/toc.ncx")

@@ -148,8 +148,26 @@ _SOFT_BREAK = "\x01"  # end of a paragraph: becomes the end of a sentence
 _HARD_BREAK = "\x02"  # around titles: becomes a real pause (break_string)
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _TITLE_LINE_MAX = 60
+_LEADING_TITLE_MAX = 100  # a chapter's first paragraph this short is its title (prose runs longer)
 _SENTENCE_END = ".!?…:;,"
 _CLOSERS = "»\"”’)]"
+
+
+def _leading_title(text: str, break_string: str) -> str | None:
+    """The text's first paragraph when it is short enough to be a title ("ADVERTENCIAS")."""
+    token = break_string.strip()
+    first = text.split(token, 1)[0].strip() if token else ""
+    if first.endswith(".") and not first.endswith(".."):
+        first = first[:-1].rstrip()  # newline_mode "structure" ends title lines with a period
+    return first if 0 < len(first) <= _LEADING_TITLE_MAX else None
+
+
+def _is_title_page(soup) -> bool:
+    """A page of only a few short lines that do not end like sentences (author, title)."""
+    body = soup.body or soup
+    lines = list(body.stripped_strings)
+    return 0 < len(lines) <= 6 and all(
+        len(line) <= _TITLE_LINE_MAX and line.rstrip(_CLOSERS)[-1:] not in _SENTENCE_END for line in lines)
 
 
 def _mark_structure(soup) -> None:
@@ -331,6 +349,8 @@ class TocEpubBookParser(BaseBookParser):
         documents, inline_notes = self._prepare_documents(self._spine_documents())
 
         for _, soup in documents:
+            title_page = _is_title_page(soup)
+            front = False  # a heading-less title page, to be joined to the next chapter
             cleaned_text = self._document_text(soup, inline_notes, break_string, search_and_replaces)
 
             # Get proper chapter title
@@ -342,7 +362,9 @@ class TocEpubBookParser(BaseBookParser):
                         title = soup.find(level).text
                         break
                 if title.strip() == "" or re.match(r'^\d{1,3}$',title) is not None:
-                    title = cleaned_text[:60]
+                    # A short first line is a title in plain text; else _name_untitled names it.
+                    title = _leading_title(cleaned_text, break_string)
+                    front = title_page
             elif self.config.title_mode == "tag_text":
                 title = ""
                 title_levels = ['title', 'h1', 'h2', 'h3']
@@ -358,14 +380,45 @@ class TocEpubBookParser(BaseBookParser):
                 raise ValueError("Unsupported title_mode")
             if converter is not None:
                 cleaned_text = converter.convert(cleaned_text)
-                title = converter.convert(title)
-            logger.debug(f"Raw title: <{title}>")
-            title = self._sanitize_title(title, break_string)
-            logger.debug(f"Sanitized title: <{title}>")
+                title = converter.convert(title) if title is not None else None
+            if title is not None:
+                logger.debug(f"Raw title: <{title}>")
+                title = self._sanitize_title(title, break_string)
+                logger.debug(f"Sanitized title: <{title}>")
 
-            chapters.append((title, cleaned_text))
+            chapters.append((title, cleaned_text, front))
             soup.decompose()
-        return chapters
+        return self._name_untitled(chapters, break_string)
+
+    def _name_untitled(self, chapters, break_string) -> list[tuple[str, str]]:
+        """Join title pages to the text and name the documents without a title (None).
+
+        Their first words make poor titles ("Ninguno de los pocos habitantes que…"). Title
+        pages before the first real chapter ("H. P. Lovecraft / Dos botellas negras") join
+        the next chapter; an untitled opening chapter (a story, credits) takes the book's
+        title; the other untitled ones are numbered.
+        """
+        merged, front = [], []
+        for title, text, title_page in chapters:
+            started = any(t.strip() for _, t in merged)
+            if not started and title_page:
+                front.append(text)
+                continue
+            if front:
+                text, front = break_string.join([*front, text]), []
+            merged.append((title, text))
+        if front:  # the whole book is a title page
+            merged.append((None, break_string.join(front)))
+
+        with_text = [index for index, (_, text) in enumerate(merged) if text.strip()]
+        number = {index: position for position, index in enumerate(with_text, 1)}
+        named = []
+        for index, (title, text) in enumerate(merged):
+            if title is None:
+                opening = with_text and index == with_text[0]
+                title = self.get_book_title() if opening else f"Capítulo {number.get(index, index + 1)}"
+            named.append((title, text))
+        return named
 
     def _document_text(self, soup, inline_notes, break_string, search_and_replaces) -> str:
         """Clean one spine document's text (footnotes, newlines, references, user replaces)."""
@@ -827,7 +880,8 @@ class TocEpubBookParser(BaseBookParser):
         # Keep the title human-readable (it is used for audio tags and M4B chapter names);
         # only replace MAGIC_BREAK_STRING and collapse whitespace. Filenames are made safe
         # separately by chapter_filename_base / make_safe_filename.
-        title = title.replace(break_string, " ")
+        # Headings read after newline_mode "structure" marked them still carry its marks.
+        title = title.replace(break_string, " ").replace(_SOFT_BREAK, " ").replace(_HARD_BREAK, " ")
         return " ".join(title.split())
 
 
