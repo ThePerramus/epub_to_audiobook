@@ -56,3 +56,7 @@ frontend/test-results/
 frontend/playwright-report/
 audiobook_generator/server/static/
 .eta_server/
+
+# Desktop app build (packaging/build_exe.ps1)
+/build/
+/dist/
