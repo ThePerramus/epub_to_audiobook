@@ -243,9 +243,9 @@ def synthesize_gemini_preview(text: str, gemini: GeminiSettings, wav_path: str,
             raise gemini_tts.GeminiError("Esta clave no tiene acceso a ningún modelo de voz de Gemini.")
         model = models[0]
     notes = gemini.notes.strip() or gemini_tts.DEFAULT_NOTES
-    # The prompt format is part of the key: samples made with an older one do not come back.
-    prompt = gemini_tts.build_prompt(text, notes)
-    digest = hashlib.sha1(json.dumps([model, gemini.voice, prompt]).encode("utf-8")).hexdigest()
+    # The whole request is the key: samples asked for another way do not come back.
+    body = gemini_tts.request_body(text, gemini.voice, notes, model)
+    digest = hashlib.sha1(json.dumps([model, body], sort_keys=True).encode("utf-8")).hexdigest()
     cached = cache_dir / f"{digest}.wav" if cache_dir else None
     if cached and cached.is_file():
         shutil.copyfile(cached, wav_path)

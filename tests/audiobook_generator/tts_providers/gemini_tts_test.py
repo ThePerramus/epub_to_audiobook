@@ -79,16 +79,40 @@ class TestGeminiTts(unittest.TestCase):
             with self.assertRaisesRegex(gemini_tts.GeminiError, "OTHER"):
                 gemini_tts.synthesize("Hola", "Kore", "", "m-tts", "KEY")
 
-    def test_models_that_read_the_style_aloud_come_last(self):
+    def test_real_model_list_order(self):
         payload = {"models": [{"name": f"models/{name}", "supportedGenerationMethods": ["generateContent"]}
-                              for name in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts",
-                                           "gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview",
-                                           "gemini-2.5-pro-preview-tts")]}
+                              for name in ("gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts",
+                                           "gemini-3.1-flash-tts-preview", "gemini-2.5-pro-preview-tts",
+                                           "gemini-3.8-flash-tts")]}
         with patch("urllib.request.urlopen", return_value=respond(payload)):
             models = gemini_tts.list_tts_models("KEY")
-        self.assertEqual(models, ["gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts",
-                                  "gemini-2.5-pro-preview-tts", "gemini-3.8-flash-tts",
+        self.assertEqual(models, ["gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview",
+                                  "gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts",
                                   "gemini-3.8-flash-lite-tts"])
+
+    def test_style_goes_apart_from_the_text_on_3_8_models(self):
+        body = gemini_tts.request_body(" Hola. ", "Kore", "tono cálido", "gemini-3.8-flash-tts")
+        self.assertEqual(body["contents"][0]["parts"][0],
+                         {"text": "Hola.", "speechMetadata": {"style": "tono cálido"}})
+        body = gemini_tts.request_body("Hola.", "Kore", "tono cálido", "gemini-3.1-flash-tts-preview")
+        self.assertEqual(body["contents"][0]["parts"][0],
+                         {"text": "Say the following text in this style (tono cálido):\nHola."})
+
+    def test_refused_speech_metadata_falls_back_to_the_style_line(self):
+        refused = urllib.error.HTTPError("url", 400, "Bad Request", {}, io.BytesIO(
+            b'{"error": {"message": "Speech metadata is not supported for this model."}}'))
+        with patch("urllib.request.urlopen", side_effect=[refused, respond(audio_payload())]) as urlopen:
+            gemini_tts.synthesize("Hola", "Kore", "tono cálido", "gemini-3.8-future-tts", "KEY")
+        second = json.loads(urlopen.call_args_list[1].args[0].data)
+        self.assertTrue(second["contents"][0]["parts"][0]["text"].startswith("Say the following text"))
+
+    def test_other_errors_do_not_retry(self):
+        refused = urllib.error.HTTPError("url", 400, "Bad Request", {}, io.BytesIO(
+            b'{"error": {"message": "Invalid voice."}}'))
+        with patch("urllib.request.urlopen", side_effect=[refused]) as urlopen:
+            with self.assertRaises(gemini_tts.GeminiError):
+                gemini_tts.synthesize("Hola", "Kore", "", "gemini-3.8-flash-tts", "KEY")
+        self.assertEqual(urlopen.call_count, 1)
 
     def test_list_tts_models_keeps_tts_and_ranks_flash_first(self):
         payload = {"models": [

@@ -54,14 +54,24 @@ STYLE_PRESETS = {
 DEFAULT_NOTES = STYLE_PRESETS["Narrador de audiolibro"]
 
 
-# Models that speak the style line too (checked by transcribing their samples, December 2026):
-# chosen last by "Automático". gemini-3.1-flash-tts-preview and gemini-2.5-flash-preview-tts
-# follow it and speak only the text.
-READS_NOTES_ALOUD = ("gemini-3.8-",)
+# How the style reaches each model (checked in December 2026 by transcribing the samples, with
+# timings and in every language, to hear exactly what was spoken):
+# - gemini-3.8-* take it in the text part's "speechMetadata": {"style": …} (as the upstream
+#   project does) and speak only the text. Any style written in the text itself (a style line,
+#   a "director's notes" script) is read aloud.
+# - gemini-3.1-flash-tts-preview and gemini-2.5-* refuse speechMetadata ("Speech metadata is not
+#   supported for this model") but follow one line before the text, even long Spanish notes.
+# - systemInstruction is refused by all ("Developer instruction is not enabled for this model").
+SPEECH_METADATA_MODELS = ("gemini-3.8-",)
 
 
 class GeminiError(Exception):
     """A failure explained for the user (in Spanish)."""
+
+    def __init__(self, message: str, status: Optional[int] = None, detail: str = ""):
+        super().__init__(message)
+        self.status = status
+        self.detail = detail  # Google's own message, in English
 
 
 def api_key(stored: str = "") -> str:
@@ -75,17 +85,34 @@ def voice_label(name: str) -> str:
     return f"{name} ({voice}, {style})" if voice else name
 
 
-def build_prompt(text: str, notes: str) -> str:
-    """One line asking for the style, then the text: 'Say the following text in this style (…):'.
+def _clean_notes(notes: str) -> str:
+    return " ".join((notes or "").split()) or DEFAULT_NOTES
 
-    Tried in December 2026, transcribing the answers (with timings) to check what was spoken:
-    - a production script (profile, scene, director's notes, transcript headers): all read aloud;
-    - notes in systemInstruction: refused ("Developer instruction is not enabled for this model");
-    - this one line: gemini-3.1-flash-tts-preview and gemini-2.5-flash-preview-tts speak only the
-      text, and follow the notes (even long Spanish ones); gemini-3.8-flash-tts reads the line
-      aloud too (see READS_NOTES_ALOUD)."""
-    notes = " ".join((notes or "").split()) or DEFAULT_NOTES
-    return f"Say the following text in this style ({notes.rstrip('.')}):\n{text.strip()}"
+
+def build_prompt(text: str, notes: str) -> str:
+    """For models without speechMetadata: one style line, then the text."""
+    return f"Say the following text in this style ({_clean_notes(notes).rstrip('.')}):\n{text.strip()}"
+
+
+def uses_speech_metadata(model: str) -> bool:
+    return model.startswith(SPEECH_METADATA_MODELS)
+
+
+def request_body(text: str, voice: str, notes: str, model: str, metadata: Optional[bool] = None) -> dict:
+    """The generateContent request: the style goes apart from the text where the model allows it."""
+    if metadata is None:
+        metadata = uses_speech_metadata(model)
+    if metadata:
+        part = {"text": text.strip(), "speechMetadata": {"style": _clean_notes(notes)}}
+    else:
+        part = {"text": build_prompt(text, notes)}
+    return {
+        "contents": [{"role": "user", "parts": [part]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
+        },
+    }
 
 
 def _request(path: str, key: str, body: Optional[dict] = None) -> dict:
@@ -99,18 +126,23 @@ def _request(path: str, key: str, body: Optional[dict] = None) -> dict:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
-        raise GeminiError(_explain(error.code, error.read().decode("utf-8", "replace"))) from error
+        body = error.read().decode("utf-8", "replace")
+        raise GeminiError(_explain(error.code, body), error.code, _message(body)) from error
     except urllib.error.URLError as error:
         raise GeminiError(f"No se pudo conectar con Gemini: {error.reason}") from error
     except TimeoutError as error:
         raise GeminiError("Gemini tardó demasiado en responder. Probá de nuevo.") from error
 
 
-def _explain(status: int, body: str) -> str:
+def _message(body: str) -> str:
     try:
-        message = json.loads(body)["error"]["message"]
+        return json.loads(body)["error"]["message"]
     except (ValueError, KeyError, TypeError):
-        message = body.strip()[:300]
+        return body.strip()[:300]
+
+
+def _explain(status: int, body: str) -> str:
+    message = _message(body)
     if status == 429:
         return ("Se agotó la cuota de Gemini (el plan gratuito permite muy pocos pedidos por día; "
                 "se renueva a la medianoche de California, las 5 de la mañana en Argentina).\n\n"
@@ -135,7 +167,7 @@ def list_tts_models(key: str) -> list[str]:
 
     def rank(name: str):
         version = [int(n) for n in re.findall(r"\d+", name.split("-tts")[0])[:2]]
-        return (name.startswith(READS_NOTES_ALOUD), "lite" in name, "pro" in name, [-v for v in version], name)
+        return ("lite" in name, "pro" in name, [-v for v in version], name)
 
     return sorted(set(names), key=rank)
 
@@ -174,17 +206,18 @@ def decode_audio(data: bytes, mime_type: str = "") -> Speech:
 
 
 def synthesize(text: str, voice: str, notes: str, model: str, key: str) -> Speech:
-    """Speak text with a Gemini voice. One API request."""
+    """Speak text with a Gemini voice. One API request (two if the model refuses speechMetadata:
+    the style then goes in a line before the text)."""
     if not key:
         raise GeminiError("Falta la clave de Gemini (se obtiene gratis en Google AI Studio).")
-    body = {
-        "contents": [{"parts": [{"text": build_prompt(text, notes)}]}],
-        "generationConfig": {
-            "responseModalities": ["AUDIO"],
-            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
-        },
-    }
-    data = _request(f"models/{model}:generateContent", key, body)
+    path = f"models/{model}:generateContent"
+    metadata = uses_speech_metadata(model)
+    try:
+        data = _request(path, key, request_body(text, voice, notes, model, metadata))
+    except GeminiError as error:
+        if not (metadata and error.status == 400 and "speech metadata" in error.detail.lower()):
+            raise
+        data = _request(path, key, request_body(text, voice, notes, model, metadata=False))
     try:
         part = next(part for part in data["candidates"][0]["content"]["parts"] if "inlineData" in part)
     except (KeyError, IndexError, StopIteration, TypeError):
